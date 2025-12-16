@@ -64,20 +64,40 @@ const createDirectUploadUrl = async (meta = {}) => {
     throw new Error('Cloudflare account id / API token not configured');
   }
 
-  const response = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/direct_upload`,
-    {
-      method: 'POST',
+  // --
+  const VIDEO_TITLE = 'test';
+  console.log('Account ID:', CF_ACCOUNT_ID);
+  console.log('Token:     ', CF_API_TOKEN);
+  console.log('Meta:     ', JSON.stringify(meta, null, 2));
+  const url = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/direct_upload`;
+
+    // const res = await fetch(url, {
+    //   method: "POST",
+    //   headers: {
+    //     Authorization: `Bearer ${CF_API_TOKEN}`,
+    //     "Content-Type": "application/json",
+    //   },
+    //   body: JSON.stringify({
+    //     maxDurationSeconds: 360,
+    //     meta: { name: VIDEO_TITLE },
+    //   }),
+    // });
+
+  // const text = await res.text();
+  // console.log('Cloudflare direct upload response:', text);
+  // --
+
+  const response = await fetch(url, {
+      method: "POST",
       headers: {
-        'Authorization': `Bearer ${CF_API_TOKEN}`,
-        'Content-Type': 'application/json',
+        Authorization: `Bearer ${CF_API_TOKEN}`,
+        "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        meta,              // { title: '...' } shown in CF dashboard
-        requireSignedURLs: true, // you already use signed URLs
+        maxDurationSeconds: 360,
+        meta,
       }),
-    }
-  );
+    });
 
   const data = await response.json();
     
@@ -96,7 +116,7 @@ const createDirectUploadUrl = async (meta = {}) => {
 app.post('/api/videos/direct-upload-url', async (req, res) => {
   try {
     const { title } = req.body || {};
-    const result = await createDirectUploadUrl({ title });
+    const result = await createDirectUploadUrl({ 'name': title });
     res.json({ uploadUrl: result.uploadURL, uid: result.uid });
   } catch (err) {
     console.error('Error creating direct upload URL', err);

@@ -236,9 +236,8 @@ formData.append('file', uploadFile);
         throw new Error(`Upload failed: ${cfRes.status} ${text}`);
     }
 
-    const json = await cfRes.json();
-    console.log(json);
-
+    console.log("Uploaded video UID:", uid);
+    
     // 3) Register the video in your DB, locked to selected users
     await ApiService.addVideo({
       title: newVideoTitle,

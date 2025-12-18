@@ -216,6 +216,9 @@ export const AdminDashboard: React.FC = () => {
     return;
   }
 
+const formData = new FormData();
+formData.append('file', uploadFile);
+
   setIsUploading(true);
 
   try {
@@ -224,13 +227,17 @@ export const AdminDashboard: React.FC = () => {
 
     // 2) Upload the file from the browser directly to Cloudflare
     const cfRes = await fetch(uploadUrl, {
-      method: 'POST',
-      body: uploadFile,
+        method: 'POST',
+        body: formData,
     });
 
     if (!cfRes.ok) {
-      throw new Error(`Upload to Cloudflare failed with status ${cfRes.status}`);
+        const text = await cfRes.text();
+        throw new Error(`Upload failed: ${cfRes.status} ${text}`);
     }
+
+    const json = await cfRes.json();
+    console.log(json);
 
     // 3) Register the video in your DB, locked to selected users
     await ApiService.addVideo({

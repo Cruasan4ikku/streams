@@ -47,7 +47,7 @@ app.use((req, res, next) => {
     next();
 });
 
-// --- CLOUDFLARE CONFIG ---
+// CLOUDFLARE CONFIG 
 const CF_STREAM_DOMAIN = process.env.CF_STREAM_DOMAIN || 'customer-xyz.cloudflarestream.com';
 const CF_KEY_ID = process.env.CF_STREAM_KEY_ID;
 const CF_PRIVATE_KEY = process.env.CF_STREAM_RSA_PRIVATE_KEY 
@@ -64,28 +64,11 @@ const createDirectUploadUrl = async (meta = {}) => {
     throw new Error('Cloudflare account id / API token not configured');
   }
 
-  // --
   const VIDEO_TITLE = 'test';
   console.log('Account ID:', CF_ACCOUNT_ID);
   console.log('Token:     ', CF_API_TOKEN);
   console.log('Meta:     ', JSON.stringify(meta, null, 2));
   const url = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/direct_upload`;
-
-    // const res = await fetch(url, {
-    //   method: "POST",
-    //   headers: {
-    //     Authorization: `Bearer ${CF_API_TOKEN}`,
-    //     "Content-Type": "application/json",
-    //   },
-    //   body: JSON.stringify({
-    //     maxDurationSeconds: 360,
-    //     meta: { name: VIDEO_TITLE },
-    //   }),
-    // });
-
-  // const text = await res.text();
-  // console.log('Cloudflare direct upload response:', text);
-  // --
 
   const response = await fetch(url, {
       method: "POST",
@@ -124,17 +107,27 @@ app.post('/api/videos/direct-upload-url', async (req, res) => {
   }
 });
     
-const signStreamUrl = (videoId) => {
+const signStreamUrl = (videoId, allowedReferrers = []) => {
   if (!CF_PRIVATE_KEY || !CF_KEY_ID) {
     return `https://${CF_STREAM_DOMAIN}/${videoId}/manifest/video.m3u8`;
   }
   const expiry = Math.floor(Date.now() / 1000) + (6 * 60 * 60); 
+  let accessRules;
+  if (allowedReferrers.length > 0) {
+    accessRules = allowedReferrers.map(referrer => ({
+      type: 'referrer',
+      action: 'allow',
+      data: { referrer: [referrer + '/*'] }
+    }));
+  } else {
+    accessRules = [{ type: 'any', action: 'allow' }];
+  }
   const payload = {
     sub: videoId,
     kid: CF_KEY_ID,
     exp: expiry,
     nbf: Math.floor(Date.now() / 1000) - 60,
-    accessRules: [{ type: 'any', action: 'allow' }] 
+    accessRules: accessRules
   };
   return `https://${CF_STREAM_DOMAIN}/${videoId}/manifest/video.m3u8?token=${jwt.sign(payload, CF_PRIVATE_KEY, { algorithm: 'RS256' })}`;
 };
@@ -426,10 +419,11 @@ app.post('/api/session', async (req, res) => {
         return res.status(403).json({ error: 'Domain Lock: No authorized domain configured.' });
     }
 
-    const [videoRows] = await pool.query('SELECT cf_uid FROM videos WHERE id = ?', [videoId]);
-    if (videoRows.length === 0) return res.status(404).json({ error: 'Video not found' });
+    const [videoRows] = await pool.query('SELECT cf_uid FROM videos WHERE id = ? AND JSON_CONTAINS(allowed_user_ids, ?)', [videoId, `"${partnerId}"`]);
+    if (videoRows.length === 0) return res.status(404).json({ error: 'Video not found or not assigned to this user' });
 
-    const signedUrl = signStreamUrl(videoRows[0].cf_uid);
+    const allowedReferrers = user.website_url ? [user.website_url] : [];
+    const signedUrl = signStreamUrl(videoRows[0].cf_uid, allowedReferrers);
     const tokenId = crypto.randomUUID();
     await pool.query('INSERT INTO stream_sessions (token_id, video_id, partner_id, signed_url) VALUES (?, ?, ?, ?)', [tokenId, videoId, partnerId, signedUrl]);
     res.json({ token_id: tokenId, url: signedUrl });
@@ -439,8 +433,38 @@ app.post('/api/session', async (req, res) => {
 });
 
 app.post('/api/track', async (req, res) => {
-  const { token_id, event, current_time } = req.body;
+  const { token_id, event, current_time, referrer: bodyReferrer } = req.body;
+  const referrer = bodyReferrer || req.headers.referer || req.headers.origin || '';
   try {
+    console.log('Track request:', { token_id, event, referrer });
+    // Validate origin: Get user from session and check referrer
+    const [sessionRows] = await pool.query('SELECT partner_id FROM stream_sessions WHERE token_id = ?', [token_id]);
+    if (sessionRows.length === 0) {
+      console.log('Invalid session for token:', token_id);
+      return res.status(400).json({ error: 'Invalid session' });
+    }
+    const { partner_id } = sessionRows[0];
+    const [userRows] = await pool.query('SELECT website_url FROM users WHERE id = ?', [partner_id]);
+    if (userRows.length === 0) {
+      console.log('User not found for partner_id:', partner_id);
+      return res.status(400).json({ error: 'User not found' });
+    }
+    const userWebsite = userRows[0].website_url;
+    // For testing, allow specific origins
+    const allowedOrigins = [
+      'http://127.0.0.1:5500',
+      'http://localhost:5173'
+    ];
+    const normalizeUrl = (url) => url ? url.replace(/^https?:\/\//, '').replace(/\/$/, '') : '';
+    const normalizedReferrer = normalizeUrl(referrer);
+    const normalizedWebsite = normalizeUrl(userWebsite);
+    const isAllowed = !userWebsite || normalizedReferrer.startsWith(normalizedWebsite) || allowedOrigins.some(origin => normalizedReferrer.startsWith(normalizeUrl(origin)));
+    console.log('Referrer check:', { referrer, userWebsite, normalizedReferrer, normalizedWebsite, isAllowed });
+    if (!isAllowed) {
+      console.log('Origin mismatch, rejecting event');
+      return res.status(403).json({ error: 'Access denied: Invalid origin' });
+    }
+
     const viewId = crypto.randomUUID();
     await pool.query('INSERT INTO views (id, token_id, event, current_time) VALUES (?, ?, ?, ?)', [viewId, token_id, event, current_time || 0]);
     if (event === 'timeupdate') {

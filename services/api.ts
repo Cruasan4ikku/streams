@@ -25,7 +25,7 @@ const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
 };
 
 export const ApiService = {
-  // --- AUTH ---
+  // AUTH
   async login(email: string, password?: string, isSocial = false, name?: string, provider?: AuthProvider) {
     const res = await fetchWithAuth(`${BASE_URL}/auth/login`, {
       method: 'POST',
@@ -44,7 +44,7 @@ export const ApiService = {
     return (await res.json()) as User;
   },
 
-  // --- USERS ---
+  // USERS
   async getUsersPaginated(page: number, limit: number, filters?: any) {
     const params = new URLSearchParams({
       page: page.toString(),
@@ -75,7 +75,7 @@ export const ApiService = {
     await fetchWithAuth(`${BASE_URL}/users/${id}`, { method: 'DELETE' });
   },
 
-  // --- VIDEOS ---
+  // VIDEOS
   async getVideos(page: number, limit: number, userId?: string) {
     const params = new URLSearchParams({ page: page.toString(), limit: limit.toString() });
     if (userId) params.append('userId', userId);
@@ -104,7 +104,7 @@ export const ApiService = {
     await fetchWithAuth(`${BASE_URL}/videos/${id}`, { method: 'DELETE' });
   },
 
-  // --- STATS ---
+  // STATS 
   async getStats(userId?: string, startDate?: string, endDate?: string) {
     const params = new URLSearchParams();
     if (userId) params.append('userId', userId);
@@ -115,7 +115,7 @@ export const ApiService = {
     return (await res.json()) as DailyStat[];
   },
 
-  // --- SUBSCRIPTIONS ---
+  // SUBSCRIPTIONS
   async upgradeSubscription(userId: string, newPlan: SubscriptionPlan) {
     return this.updateUser(userId, { plan: newPlan });
   },
@@ -125,7 +125,7 @@ export const ApiService = {
     return { success: true, message: 'Subscription cancelled' };
   },
 
-  // --- TRACKING / SESSIONS ---
+  // TRACKING / SESSIONS
   async generateSession(partnerId: string, videoId: string) {
     const res = await fetchWithAuth(`${BASE_URL}/session`, {
       method: 'POST',
@@ -135,7 +135,7 @@ export const ApiService = {
     return await res.json();
   },
 
-  // --- CLOUDFLARE DIRECT UPLOAD ---
+  // CLOUDFLARE DIRECT UPLOAD
   async getDirectUploadUrl(title?: string) {
     const res = await fetchWithAuth(`${BASE_URL}/videos/direct-upload-url`, {
       method: 'POST',

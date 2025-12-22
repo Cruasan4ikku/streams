@@ -1,8 +1,17 @@
+function formatMinutes(mins: number) {
+  const m = Math.floor(mins);
+  const s = Math.round((mins - m) * 60);
+  if (m === 0 && s === 0) return '0 min';
+  if (m === 0) return `${s} sec`;
+  if (s === 0) return `${m} min`;
+  return `${m} min ${s} sec`;
+}
 import React, { useState, useEffect, useMemo } from 'react';
 import { Users, Video, Trash2, Ban, RefreshCcw, Upload, Activity, Sparkles, ExternalLink, Search, ChevronLeft, ChevronRight, CheckCircle, Code, Check, Copy, Edit2, FileVideo, Filter, Globe, Clock, Trophy, Lock, Info, X, Calendar, CreditCard, Shield, List } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { ApiService } from '../../services/api'; // Switched to ApiService
 import { TrackingService } from '../../services/trackingService';
+import { CloudflareService } from '../../services/cloudflareService';
 import { User as UserType, Video as VideoType, UserStatus, DailyStat, SubscriptionPlan } from '../../types';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { generateAdminReport } from '../../services/geminiService';
@@ -25,6 +34,13 @@ export const AdminDashboard: React.FC = () => {
   // Stats Pagination (List View)
   const [statsPage, setStatsPage] = useState(1);
   const STATS_PER_PAGE = 20;
+
+  // CloudFlare Analytics
+  const [cfAnalytics, setCfAnalytics] = useState<any[]>([]);
+  const [isLoadingCf, setIsLoadingCf] = useState(false);
+  const [cfAsStats, setCfAsStats] = useState<DailyStat[]>([]);
+  const [distributionPeriod, setDistributionPeriod] = useState<StatPeriod>('month');
+  const [cfPeriod, setCfPeriod] = useState<StatPeriod>('month');
 
   // Video Pagination
   const [videoPage, setVideoPage] = useState(1);
@@ -64,6 +80,26 @@ export const AdminDashboard: React.FC = () => {
   // Full User List for Dropdowns (Fetched once)
   const [allUsers, setAllUsers] = useState<UserType[]>([]);
 
+  const getDateRange = (period: StatPeriod) => {
+    const end = new Date();
+    const start = new Date();
+    if (period === 'week') {
+        start.setDate(end.getDate() - 7);
+    } else if (period === 'month') {
+        start.setDate(end.getDate() - 30);
+    } else if (period === 'prevMonth') {
+        start.setMonth(start.getMonth() - 1);
+        start.setDate(1);
+        end.setDate(0);
+    } else if (period === 'year') {
+        start.setFullYear(end.getFullYear() - 1);
+    }
+    return { 
+        start: start.toISOString().split('T')[0], 
+        end: end.toISOString().split('T')[0] 
+    };
+  };
+
   // Calculate Dates based on Period
   const dateRange = useMemo(() => {
     const end = new Date();
@@ -73,13 +109,13 @@ export const AdminDashboard: React.FC = () => {
     } else if (selectedPeriod === 'week') {
         start.setDate(end.getDate() - 7);
     } else if (selectedPeriod === 'month') {
-        start.setDate(1); 
+        start.setDate(end.getDate() - 30); 
     } else if (selectedPeriod === 'prevMonth') {
         start.setMonth(start.getMonth() - 1);
         start.setDate(1); 
         end.setDate(0); 
     } else if (selectedPeriod === 'year') {
-        start.setMonth(0, 1);
+        start.setFullYear(end.getFullYear() - 1);
     }
 
     return { 
@@ -96,6 +132,11 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => {
       ApiService.getAllUsers().then(setAllUsers).catch(console.error);
   }, []);
+
+  // Fetch CF analytics when period changes
+  useEffect(() => {
+    fetchCfAnalytics();
+  }, [cfPeriod]);
 
   const refreshData = async () => {
     try {
@@ -127,6 +168,75 @@ export const AdminDashboard: React.FC = () => {
       console.error('Error refreshing data', e);
     }
   };
+
+  const fetchCfAnalytics = async () => {
+    setIsLoadingCf(true);
+    try {
+      const { start, end } = getDateRange(cfPeriod);
+      const data = await CloudflareService.getVideoAnalytics(start, end);
+      setCfAnalytics(data);
+
+      // Map Cloudflare items to DailyStat entries for display, distributed across sites
+      const mapped: DailyStat[] = [];
+      (data || []).forEach((item: any) => {
+        const uid = item?.dimensions?.uid ?? item?.videoId ?? item?.uid ?? 'unknown-uid';
+        const totalMinutes = Number(item?.sum?.minutesViewed ?? item?.sum?.timeViewedMinutes ?? item?.minutes ?? 0);
+        const video = videos.find(v => v.cfUid === uid);
+        if (video && video.allowedOrigins.length > 0) {
+          const minutesPerSite = totalMinutes / video.allowedOrigins.length;
+          video.allowedOrigins.forEach(origin => {
+            mapped.push({
+              date: start,
+              minutes: minutesPerSite,
+              site: origin,
+              videoId: video.id
+            });
+          });
+        }
+      });
+      setCfAsStats(mapped);
+    } catch (e) {
+      console.error("Failed to load CloudFlare analytics", e);
+      alert("Failed to load CloudFlare analytics");
+    }
+    setIsLoadingCf(false);
+  };
+
+  const perSiteCf = useMemo(() => {
+    const siteMap: Record<string, number> = {};
+    cfAnalytics.forEach(item => {
+      const uid = item?.dimensions?.uid ?? item?.videoId ?? item?.uid;
+      const minutes = Number(item?.sum?.minutesViewed ?? item?.sum?.timeViewedMinutes ?? item?.minutes ?? 0);
+      const video = videos.find(v => v.cfUid === uid);
+      if (video && video.allowedOrigins.length > 0) {
+        const minutesPerSite = minutes / video.allowedOrigins.length;
+        video.allowedOrigins.forEach(origin => {
+          siteMap[origin] = (siteMap[origin] || 0) + minutesPerSite;
+        });
+      }
+    });
+    return Object.entries(siteMap).map(([site, minutes]) => ({ site, minutes })).sort((a, b) => b.minutes - a.minutes);
+  }, [cfAnalytics, videos]);
+
+  // Compute totals from distributed Cloudflare analytics
+  const totalCfMinutes = useMemo(() => {
+    return perSiteCf.reduce((sum, item) => sum + item.minutes, 0);
+  }, [perSiteCf]);
+
+  // Aggregate internal stats by origin/site for distribution (uses `stats` state populated by refreshData)
+  const distributionBySite = useMemo(() => {
+    const { start, end } = getDateRange(distributionPeriod);
+    const filtered = stats.filter(s => s.date >= start && s.date <= end);
+    const map: Record<string, number> = {};
+    filtered.forEach(s => {
+      const site = s.site || 'Direct';
+      map[site] = (map[site] || 0) + (Number(s.minutes) || 0);
+    });
+    const rows = Object.keys(map).map(site => ({ site, minutes: map[site] }));
+    rows.sort((a, b) => b.minutes - a.minutes);
+    const total = rows.reduce((sum, r) => sum + r.minutes, 0);
+    return { rows, total };
+  }, [stats, distributionPeriod]);
 
   // Handler for toggling user status (Ban/Unban)
   const handleToggleStatus = async (id: string, currentStatus: UserStatus, e?: React.MouseEvent) => {
@@ -186,14 +296,16 @@ export const AdminDashboard: React.FC = () => {
   // Handler to show Integration Code Modal
   const handleShowIntegration = async (video: VideoType) => {
     try {
-        const session = await TrackingService.generateSession('u1', video.id);
+        // Use the first allowed user for the session (or prompt user to select)
+        const selectedUserId = video.allowedUserIds.length > 0 ? video.allowedUserIds[0] : 'u1'; // Fallback to 'u1' if none
+        const session = await TrackingService.generateSession(selectedUserId, video.id);
         const code = TrackingService.getIntegrationCode(session.token_id);
         setIntegrationVideo(video);
         setIntegrationCode(code);
         setCopiedCode(false);
     } catch (e) {
         console.error(e);
-        alert("Could not generate integration code. Ensure backend is running.");
+        alert("Could not generate integration code. Ensure backend is running and video has allowed users.");
     }
   };
 
@@ -208,6 +320,12 @@ export const AdminDashboard: React.FC = () => {
 
   if (!uploadFile) {
     alert("Please choose a video file.");
+    return;
+  }
+
+  // Validate file type
+  if (!uploadFile.type.startsWith('video/')) {
+    alert("Please select a valid video file.");
     return;
   }
 
@@ -228,7 +346,7 @@ formData.append('file', uploadFile);
     // 2) Upload the file from the browser directly to Cloudflare
     const cfRes = await fetch(uploadUrl, {
         method: 'POST',
-        body: formData,
+        body: formData, // no headers at all
     });
 
     if (!cfRes.ok) {
@@ -237,7 +355,7 @@ formData.append('file', uploadFile);
     }
 
     console.log("Uploaded video UID:", uid);
-    
+
     // 3) Register the video in your DB, locked to selected users
     await ApiService.addVideo({
       title: newVideoTitle,
@@ -290,9 +408,10 @@ formData.append('file', uploadFile);
   // Chart helpers
   const uniqueSites = useMemo(() => {
      const sites = new Set<string>();
-     stats.forEach(s => {
-         const key = s.site ? s.site.replace(/^https?:\/\//, '').replace(/\/$/, '') : 'Direct';
-         sites.add(key);
+     const combined = [...stats, ...cfAsStats];
+     combined.forEach(s => {
+       const key = s.site ? s.site.replace(/^https?:\/\//, '').replace(/\/$/, '') : 'Direct';
+       sites.add(key);
      });
      return Array.from(sites).sort();
   }, [stats]);
@@ -311,27 +430,30 @@ formData.append('file', uploadFile);
         curr.setDate(curr.getDate() + 1);
     }
 
-    stats.forEach(s => {
-        if (!grouped[s.date]) return;
-        const key = s.site ? s.site.replace(/^https?:\/\//, '').replace(/\/$/, '') : 'Direct';
-        grouped[s.date][key] = (grouped[s.date][key] || 0) + s.minutes;
+    const combined = [...stats, ...cfAsStats];
+    combined.forEach(s => {
+      if (!grouped[s.date]) return;
+      const key = s.site ? s.site.replace(/^https?:\/\//, '').replace(/\/$/, '') : 'Direct';
+      grouped[s.date][key] = (grouped[s.date][key] || 0) + s.minutes;
     });
 
     return Object.values(grouped).sort((a, b) => a.date.localeCompare(b.date));
   }, [stats, uniqueSites, dateRange]);
 
-  const paginatedStats = useMemo(() => {
+    const paginatedStats = useMemo(() => {
+      const combined = [...stats, ...cfAsStats].sort((a,b) => b.date.localeCompare(a.date));
       const start = (statsPage - 1) * STATS_PER_PAGE;
-      return stats.slice(start, start + STATS_PER_PAGE);
-  }, [stats, statsPage]);
+      return combined.slice(start, start + STATS_PER_PAGE);
+    }, [stats, cfAsStats, statsPage]);
   const totalStatsPages = Math.ceil(stats.length / STATS_PER_PAGE);
 
   // Top Content Calculation
   const topContent = useMemo(() => {
-      const vidStats = new Map<string, number>();
-      stats.forEach(s => {
+        const vidStats = new Map<string, number>();
+        const combined = [...stats, ...cfAsStats];
+        combined.forEach(s => {
           if (s.videoId) vidStats.set(s.videoId, (vidStats.get(s.videoId) || 0) + s.minutes);
-      });
+        });
       
       // Need all videos to get titles (simplified: use paginated list or fetched list)
       // In a real app with 10k videos, this needs a backend endpoint. 
@@ -374,6 +496,16 @@ formData.append('file', uploadFile);
       return matchesSearch && matchesStatus && matchesPlan;
     });
   }, [allUsers, userSearch, userStatusFilter, userPlanFilter]);
+
+  const userUsage = useMemo(() => {
+    const usageMap: Record<string, number> = {};
+    stats.forEach(stat => {
+      if (stat.site) {
+        usageMap[stat.site] = (usageMap[stat.site] || 0) + stat.minutes;
+      }
+    });
+    return usageMap;
+  }, [stats]);
 
   const getVideoTitle = (id?: string) => {
       if(!id) return '-';
@@ -647,79 +779,55 @@ formData.append('file', uploadFile);
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <div className="lg:col-span-2 bg-white p-6 rounded-xl shadow-sm border border-slate-200 min-w-0 flex flex-col">
                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-6 gap-4">
-                    <h3 className="text-lg font-semibold text-slate-900">Distribution by Origin (Site)</h3>
-                    <div className="flex gap-2 flex-wrap">
-                         {/* Time Period Filter */}
-                        <div className="flex bg-slate-100 p-1 rounded-lg">
-                             <button 
-                                onClick={() => setSelectedPeriod('day')} 
-                                className={`px-2 py-1.5 text-xs font-medium rounded-md transition ${selectedPeriod === 'day' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}
-                            >
-                                Day
-                            </button>
-                            <button 
-                                onClick={() => setSelectedPeriod('week')} 
-                                className={`px-2 py-1.5 text-xs font-medium rounded-md transition ${selectedPeriod === 'week' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}
-                            >
-                                Week
-                            </button>
-                            <button 
-                                onClick={() => setSelectedPeriod('month')} 
-                                className={`px-2 py-1.5 text-xs font-medium rounded-md transition ${selectedPeriod === 'month' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}
-                            >
-                                Month
-                            </button>
-                            <button 
-                                onClick={() => setSelectedPeriod('prevMonth')} 
-                                className={`px-2 py-1.5 text-xs font-medium rounded-md transition ${selectedPeriod === 'prevMonth' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}
-                            >
-                                Prev
-                            </button>
-                            <button 
-                                onClick={() => setSelectedPeriod('year')} 
-                                className={`px-2 py-1.5 text-xs font-medium rounded-md transition ${selectedPeriod === 'year' ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-500 hover:text-slate-900'}`}
-                            >
-                                Year
-                            </button>
-                        </div>
-                        <Button variant="outline" size="sm" onClick={handleGenerateReport} loading={generatingReport} className="gap-2">
-                            <Sparkles size={14} /> AI Report
-                        </Button>
-                    </div>
+                    <h3 className="text-lg font-semibold text-slate-900">CloudFlare Analytics</h3>
                 </div>
-                
-                {aiReport && (
-                    <div className="mb-6 p-4 bg-indigo-50 rounded-lg border border-indigo-100 text-indigo-900 text-sm leading-relaxed">
-                        <h4 className="font-semibold mb-2 flex items-center gap-2"><Sparkles size={16} /> Executive Summary</h4>
-                        {aiReport.split('\n').map((p, i) => <p key={i} className="mb-1">{p}</p>)}
-                    </div>
-                )}
 
-                <div className="h-[350px] w-full min-w-0">
-                    {isLoadingStats ? (
-                        <div className="h-full flex items-center justify-center text-slate-400">Loading analytics...</div>
-                    ) : (
-                        <ResponsiveContainer width="100%" height="100%">
-                            <AreaChart data={chartData}>
-                                <defs>
-                                    {colors.map((color, i) => (
-                                        <linearGradient key={i} id={`color${i}`} x1="0" y1="0" x2="0" y2="1">
-                                            <stop offset="5%" stopColor={color} stopOpacity={0.3}/>
-                                            <stop offset="95%" stopColor={color} stopOpacity={0}/>
-                                        </linearGradient>
-                                    ))}
-                                </defs>
-                                <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                                <XAxis dataKey="date" fontSize={12} tickLine={false} axisLine={false} minTickGap={20} />
-                                <YAxis fontSize={12} tickLine={false} axisLine={false} />
-                                <Tooltip contentStyle={{borderRadius: '8px'}} />
-                                <Legend />
-                                {uniqueSites.map((site, i) => (
-                                    <Area key={site} type="monotone" dataKey={site} stackId="1" stroke={colors[i % colors.length]} fill={`url(#color${i % colors.length})`} />
-                                ))}
-                            </AreaChart>
-                        </ResponsiveContainer>
-                    )}
+                <div className="space-y-4 mt-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-xs text-slate-500">CloudFlare Delivered (Selected Period)</div>
+                      <div className="text-2xl font-bold text-indigo-600">{Number(totalCfMinutes).toFixed(2)} mins</div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="flex bg-slate-100 p-1 rounded-lg">
+                      <button onClick={() => setCfPeriod('day')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='day'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Day</button>
+                      <button onClick={() => setCfPeriod('week')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='week'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Week</button>
+                      <button onClick={() => setCfPeriod('month')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='month'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Month</button>
+                      <button onClick={() => setCfPeriod('prevMonth')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='prevMonth'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Prev</button>
+                      <button onClick={() => setCfPeriod('year')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='year'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Year</button>
+                    </div>
+                    <button 
+                      onClick={fetchCfAnalytics} 
+                      disabled={isLoadingCf}
+                      className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 text-sm"
+                    >
+                      {isLoadingCf ? 'Loading...' : 'Fetch CF Data'}
+                    </button>
+                  </div>
+
+                  <div className="overflow-x-auto border rounded">
+                    <table className="min-w-full text-sm text-left text-slate-600">
+                      <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+                        <tr>
+                          <th className="px-4 py-2">Site / Origin</th>
+                          <th className="px-4 py-2 text-right">Minutes Viewed</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {perSiteCf.map((row, i) => (
+                          <tr key={i} className="border-b border-slate-100 hover:bg-slate-50">
+                            <td className="px-4 py-2 truncate max-w-[300px]">{row.site}</td>
+                            <td className="px-4 py-2 text-right font-bold text-indigo-600">{formatMinutes(row.minutes)}</td>
+                          </tr>
+                        ))}
+                        {perSiteCf.length === 0 && (
+                          <tr><td colSpan={2} className="px-4 py-4 text-center text-slate-400">No CloudFlare data loaded. Click "Fetch CF Data" to load.</td></tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
 
                 {/* detailed analytics list */}
@@ -748,7 +856,7 @@ formData.append('file', uploadFile);
                                         <td className="px-3 py-2">{stat.date}</td>
                                         <td className="px-3 py-2 font-mono text-indigo-600">{stat.site || 'Direct'}</td>
                                         <td className="px-3 py-2 truncate max-w-[200px]">{getVideoTitle(stat.videoId)}</td>
-                                        <td className="px-3 py-2 text-right font-medium">{stat.minutes.toFixed(2)}</td>
+                                        <td className="px-3 py-2 text-right font-medium">{formatMinutes(stat.minutes)}</td>
                                     </tr>
                                 ))}
                                 {paginatedStats.length === 0 && (
@@ -776,7 +884,7 @@ formData.append('file', uploadFile);
                                    <div className="text-xs text-slate-400 font-mono">{vid.id}</div>
                                </div>
                                <div className="text-sm font-bold text-indigo-600">
-                                   {vid.minutes.toFixed(0)}m
+                                   {formatMinutes(vid.minutes)}
                                </div>
                           </div>
                       )) : (
@@ -785,6 +893,7 @@ formData.append('file', uploadFile);
                   </div>
               </div>
           </div>
+
         </div>
       )}
 
@@ -883,7 +992,7 @@ formData.append('file', uploadFile);
           </span>
         </td>
         <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">
-          {user.usageMinutes} mins{' '}
+          {(userUsage[user.websiteUrl] || 0).toFixed(0)} mins{' '}
           <span className="text-xs text-slate-400">({user.plan})</span>
         </td>
         <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">

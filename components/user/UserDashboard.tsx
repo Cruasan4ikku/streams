@@ -1,3 +1,11 @@
+function formatMinutes(mins: number) {
+    const m = Math.floor(mins);
+    const s = Math.round((mins - m) * 60);
+    if (m === 0 && s === 0) return '0 min';
+    if (m === 0) return `${s} sec`;
+    if (s === 0) return `${m} min`;
+    return `${m} min ${s} sec`;
+}
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { User, SubscriptionPlan, PLAN_LIMITS, PLAN_PRICES, Video, DailyStat } from '../../types';
 import { ApiService } from '../../services/api';
@@ -17,7 +25,13 @@ type StatPeriod = 'week' | 'month' | 'prevMonth';
 export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpdateUser }) => {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'profile' | 'subscription'>('dashboard');
   const [websiteUrl, setWebsiteUrl] = useState(currentUser.websiteUrl);
-  const [stats, setStats] = useState<DailyStat[]>([]);
+    const [stats, setStats] = useState<DailyStat[]>([]);
+  
+        const normalizedWebsite = normalizeDomain(currentUser.websiteUrl);
+        const filteredStats = useMemo(() => {
+            if (!normalizedWebsite) return stats;
+            return stats.filter(s => normalizeDomain(s.site) === normalizedWebsite || normalizeDomain(s.origin) === normalizedWebsite);
+        }, [stats, normalizedWebsite]);
   const [userVideos, setUserVideos] = useState<Video[]>([]);
   
   // Statistics Filter State
@@ -40,23 +54,25 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
     refreshData();
   }, [currentUser.id, videoPage, selectedPeriod]);
 
-  const refreshData = async () => {
-    try {
-        // 1. Fetch Videos
-        const videoData = await ApiService.getVideos(videoPage, ITEMS_PER_PAGE, currentUser.id);
-        setUserVideos(videoData.data);
-        setTotalVideos(videoData.total);
+    const refreshData = async () => {
+        try {
+                // 1. Fetch Videos
+                const videoData = await ApiService.getVideos(videoPage, ITEMS_PER_PAGE, currentUser.id);
+                setUserVideos(videoData.data);
+                setTotalVideos(videoData.total);
 
-        // 2. Fetch Stats
-        setIsLoadingStats(true);
-        const { start, end } = getDateRange(selectedPeriod);
-        const statData = await ApiService.getStats(currentUser.id, start, end);
-        setStats(statData);
-        setIsLoadingStats(false);
-    } catch (e) {
-        console.error("Failed to load dashboard data", e);
-    }
-  };
+                // 2. Fetch Stats
+                setIsLoadingStats(true);
+                const { start, end } = getDateRange(selectedPeriod);
+                console.log('[UserDashboard] Fetching stats for websiteUrl:', currentUser.websiteUrl, 'from', start, 'to', end);
+                const statData = await ApiService.getStats(currentUser.id, start, end);
+                console.log('[UserDashboard] statData:', statData);
+                setStats(statData);
+                setIsLoadingStats(false);
+        } catch (e) {
+                console.error("Failed to load dashboard data", e);
+        }
+    };
 
   const getDateRange = (period: StatPeriod) => {
       const end = new Date();
@@ -76,7 +92,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
       };
   };
 
-  // --- Handlers ---
+  // Handlers
 
   const handleUpdateUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -139,7 +155,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
       });
   };
 
-  // --- Calculations ---
+  // Calculations
   
   const limit = PLAN_LIMITS[currentUser.plan];
   const usage = currentUser.usageMinutes;
@@ -158,7 +174,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
         curr.setDate(curr.getDate() + 1);
     }
 
-    stats.forEach(s => {
+    filteredStats.forEach(s => {
         if (grouped[s.date] !== undefined) {
             grouped[s.date] += s.minutes;
         }
@@ -170,14 +186,24 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
   }, [stats, selectedPeriod]);
 
   // Traffic Sources
-  const trafficSources = useMemo(() => {
-      const sources: Record<string, number> = {};
-      stats.forEach(s => {
-          const site = s.site || 'Direct';
-          sources[site] = (sources[site] || 0) + s.minutes;
-      });
-      return Object.entries(sources).sort((a, b) => b[1] - a[1]);
-  }, [stats]);
+    const trafficSources = useMemo(() => {
+            const sources: Record<string, number> = {};
+                filteredStats.forEach(s => {
+                    const site = s.site || 'Direct';
+                    sources[site] = (sources[site] || 0) + s.minutes;
+                });
+                return Object.entries(sources).sort((a, b) => b[1] - a[1]);
+    }, [stats]);
+
+        // Helper to normalize domains for comparison
+        function normalizeDomain(url?: string) {
+            if (!url) return '';
+            try {
+                return url.replace(/^https?:\/\//, '').replace(/\/$/, '').toLowerCase();
+            } catch {
+                return url;
+            }
+        }
 
   const totalPages = Math.ceil(totalVideos / ITEMS_PER_PAGE);
 
@@ -208,7 +234,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
              <div>
                <p className="text-slate-500 text-sm font-medium">Traffic (Selected Period)</p>
                <h3 className="text-2xl font-bold text-slate-900 mt-1">
-                   {isLoadingStats ? '...' : stats.reduce((acc, s) => acc + s.minutes, 0).toFixed(1)} <span className="text-sm font-normal text-slate-400">mins</span>
+                   {isLoadingStats ? '...' : stats.length === 0 ? <span className="text-xs text-slate-400">No data</span> : formatMinutes(stats.reduce((acc, s) => acc + s.minutes, 0))}
                </h3>
              </div>
              <div className="p-2 bg-green-50 rounded-lg text-green-600">
@@ -291,15 +317,20 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
                                </tr>
                            </thead>
                            <tbody>
-                               {trafficSources.map(([site, mins]) => (
-                                   <tr key={site} className="border-b last:border-0 hover:bg-slate-50">
-                                       <td className="px-4 py-3 font-medium text-slate-700">{site}</td>
-                                       <td className="px-4 py-3 text-right">{mins.toFixed(1)}</td>
-                                       <td className="px-4 py-3 text-right text-slate-500">
-                                           {((mins / (stats.reduce((a, b) => a + b.minutes, 0) || 1)) * 100).toFixed(1)}%
-                                       </td>
-                                   </tr>
-                               ))}
+                                                             {trafficSources.map(([site, mins]) => {
+                                                                 const isUserOrigin = normalizeDomain(site) === normalizeDomain(currentUser.websiteUrl);
+                                                                 return (
+                                                                     <tr key={site} className={`border-b last:border-0 hover:bg-slate-50 ${isUserOrigin ? 'bg-indigo-50 font-bold' : ''}`}>
+                                                                         <td className="px-4 py-3 font-medium text-slate-700">
+                                                                             {site} {isUserOrigin && <span className="ml-2 px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-xs">Your Domain</span>}
+                                                                         </td>
+                                                                         <td className="px-4 py-3 text-right">{formatMinutes(mins)}</td>
+                                                                         <td className="px-4 py-3 text-right text-slate-500">
+                                                                             {((mins / (stats.reduce((a, b) => a + b.minutes, 0) || 1)) * 100).toFixed(1)}%
+                                                                         </td>
+                                                                     </tr>
+                                                                 );
+                                                             })}
                                {trafficSources.length === 0 && (
                                    <tr><td colSpan={3} className="px-4 py-4 text-center text-slate-400">No traffic data for this period</td></tr>
                                )}

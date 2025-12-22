@@ -28,7 +28,7 @@ export const TrackingService = {
    * Generates the client-side JavaScript code for partners.
    */
   getIntegrationCode(tokenId: string) {
-    const API_ENDPOINT = "http://localhost:3000/api/track"; // Pointing to local backend
+    const API_ENDPOINT = "https://contractedly-fibered-aden.ngrok-free.dev/api/track"; // Change this to your public backend URL if deploying frontend externally, e.g., "https://your-ngrok-url.ngrok.io/api/track"
 
     return `<!-- StreamStats Hub Tracking Code -->
 <script>
@@ -37,19 +37,24 @@ export const TrackingService = {
   const TOKEN_ID = "${tokenId}";
   const TRACKING_ENDPOINT = "${API_ENDPOINT}";
   
-  // Find the player (Standard HTML5 or Cloudflare Wrapper)
-  const video = document.querySelector('video') || document.querySelector('stream');
+  // Find the player (Standard HTML5 or Cloudflare Wrapper, or common players)
+  const video = document.querySelector('video') || document.querySelector('stream') || document.querySelector('.video-player video') || document.querySelector('#video') || document.querySelector('[data-video]');
   
-  if (!video) { console.warn("StreamStats: No video player found."); return; }
+  if (!video) { 
+    console.warn("StreamStats: No video player found. Supported selectors: 'video', 'stream', '.video-player video', '#video', '[data-video]'. Update the code if your player uses a different selector.");
+    return; 
+  }
 
   let lastTimeUpdate = 0;
 
   // Helper to send data
   function sendEvent(eventName, currentTime) {
+    console.log('StreamStats: Sending event', eventName, 'at', currentTime);
     const data = JSON.stringify({
       token_id: TOKEN_ID,
       event: eventName,
-      current_time: currentTime
+      current_time: currentTime,
+      referrer: document.referrer || window.location.origin
     });
     
     if (navigator.sendBeacon) {
@@ -73,8 +78,8 @@ export const TrackingService = {
   
   video.addEventListener('timeupdate', () => {
     const now = Date.now();
-    // Throttle: No more than once every 10 seconds
-    if (now - lastTimeUpdate > 10000) {
+    // Throttle: No more than once every 1 second for testing
+    if (now - lastTimeUpdate > 1000) {
       sendEvent('timeupdate', video.currentTime);
       lastTimeUpdate = now;
     }

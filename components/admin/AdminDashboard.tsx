@@ -7,6 +7,7 @@ function formatMinutes(mins: number) {
   return `${m} min ${s} sec`;
 }
 import React, { useState, useEffect, useMemo } from 'react';
+import { AllowedOriginsPaginated } from './AllowedOriginsPaginated.tsx';
 import { Users, Video, Trash2, Ban, RefreshCcw, Upload, Activity, Sparkles, ExternalLink, Search, ChevronLeft, ChevronRight, CheckCircle, Code, Check, Copy, Edit2, FileVideo, Filter, Globe, Clock, Trophy, Lock, Info, X, Calendar, CreditCard, Shield, List } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { ApiService } from '../../services/api'; // Switched to ApiService
@@ -833,37 +834,55 @@ formData.append('file', uploadFile);
                 {/* detailed analytics list */}
                 <div className="mt-8 border-t border-slate-100 pt-6">
                     <div className="flex justify-between items-center mb-4">
-                        <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2"><List size={16}/> Detailed Log</h4>
-                        <div className="flex gap-2">
-                            <button disabled={statsPage === 1} onClick={() => setStatsPage(p => p - 1)} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30"><ChevronLeft size={16} /></button>
-                            <span className="text-xs text-slate-500 self-center">Page {statsPage} of {totalStatsPages || 1}</span>
-                            <button disabled={statsPage >= totalStatsPages} onClick={() => setStatsPage(p => p + 1)} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30"><ChevronRight size={16} /></button>
-                        </div>
+                      <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2"><List size={16}/> Detailed Log</h4>
+                      <div className="flex gap-2">
+                        <button disabled={statsPage === 1} onClick={() => setStatsPage(p => p - 1)} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30"><ChevronLeft size={16} /></button>
+                        <span className="text-xs text-slate-500 self-center">Page {statsPage} of {totalStatsPages || 1}</span>
+                        <button disabled={statsPage >= totalStatsPages} onClick={() => setStatsPage(p => p + 1)} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30"><ChevronRight size={16} /></button>
+                      </div>
                     </div>
                     <div className="overflow-x-auto">
-                        <table className="min-w-full text-xs text-left text-slate-600">
-                            <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
-                                <tr>
-                                    <th className="px-3 py-2">Date</th>
-                                    <th className="px-3 py-2">Origin</th>
-                                    <th className="px-3 py-2">Video Title</th>
-                                    <th className="px-3 py-2 text-right">Minutes</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                                {paginatedStats.map((stat, idx) => (
-                                    <tr key={idx} className="hover:bg-slate-50">
-                                        <td className="px-3 py-2">{stat.date}</td>
-                                        <td className="px-3 py-2 font-mono text-indigo-600">{stat.site || 'Direct'}</td>
-                                        <td className="px-3 py-2 truncate max-w-[200px]">{getVideoTitle(stat.videoId)}</td>
-                                        <td className="px-3 py-2 text-right font-medium">{formatMinutes(stat.minutes)}</td>
-                                    </tr>
-                                ))}
-                                {paginatedStats.length === 0 && (
-                                    <tr><td colSpan={4} className="px-3 py-4 text-center text-slate-400">No data for this period</td></tr>
-                                )}
-                            </tbody>
-                        </table>
+                      <table className="min-w-full text-xs text-left text-slate-600">
+                        <thead className="bg-slate-50 text-slate-500 font-medium border-b border-slate-200">
+                          <tr>
+                            <th className="px-3 py-2">Video Title</th>
+                            <th className="px-3 py-2">Client Name</th>
+                            <th className="px-3 py-2">Total Views</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {(() => {
+                            // Group paginatedStats by videoId + clientId
+                            const grouped: { [key: string]: { videoId: string, client: any, minutes: number } } = {};
+                            paginatedStats.forEach(s => {
+                              const video = videos.find(v => v.id === s.videoId);
+                              if (!video) return;
+                              const clients = allUsers.filter(u => video.allowedUserIds?.includes(u.id));
+                              clients.forEach(client => {
+                                if (s.site !== client.websiteUrl) return;
+                                const key = `${s.videoId}-${client.id}`;
+                                if (!grouped[key]) {
+                                  grouped[key] = { videoId: s.videoId, client, minutes: 0 };
+                                }
+                                grouped[key].minutes += s.minutes;
+                              });
+                            });
+                            const rows: { videoId: string, client: any, minutes: number }[] = Object.values(grouped);
+                            if (rows.length === 0) {
+                              return <tr><td colSpan={3} className="px-3 py-4 text-center text-slate-400">No data for this period</td></tr>;
+                            }
+                            return rows.map((row, idx) => (
+                              <tr key={`${row.videoId}-${row.client.id}-${idx}`}> 
+                                <td className="px-3 py-2">{getVideoTitle(row.videoId)}</td>
+                                <td className="px-3 py-2">
+                                  <button className="text-indigo-600 hover:underline" onClick={() => handleViewUser(row.client)}>{row.client.name}</button>
+                                </td>
+                                <td className="px-3 py-2">{formatMinutes(row.minutes)}</td>
+                              </tr>
+                            ));
+                          })()}
+                        </tbody>
+                      </table>
                     </div>
                 </div>
               </div>
@@ -992,7 +1011,12 @@ formData.append('file', uploadFile);
           </span>
         </td>
         <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">
-          {(userUsage[user.websiteUrl] || 0).toFixed(0)} mins{' '}
+          {/* Show total minutes viewed from stats */}
+          {(() => {
+            const userVideoIds = videos.filter(v => v.allowedUserIds?.includes(user.id)).map(v => v.id);
+            const userMinutes = stats.filter(s => userVideoIds.includes(s.videoId)).reduce((acc, s) => acc + s.minutes, 0);
+            return `${userMinutes.toFixed(1)} mins`;
+          })()}
           <span className="text-xs text-slate-400">({user.plan})</span>
         </td>
         <td className="px-6 py-4 whitespace-nowrap text-sm text-slate-500">
@@ -1163,7 +1187,8 @@ formData.append('file', uploadFile);
                                     <span className="text-xs text-slate-400 font-mono">{video.cfUid}</span>
                                 </div>
                                 <div className="mt-1 text-xs text-slate-500">
-                                    <strong>Allowed Origins:</strong> {video.allowedOrigins.length > 0 ? video.allowedOrigins.join(', ') : 'None'}
+                                   <strong>Allowed Origins:</strong>
+                                   <AllowedOriginsPaginated videoId={video.cfUid || video.id} />
                                 </div>
                             </div>
                         </div>

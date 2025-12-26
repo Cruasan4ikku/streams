@@ -23,10 +23,15 @@ interface UserDashboardProps {
 type StatPeriod = 'week' | 'month' | 'prevMonth';
 
 export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpdateUser }) => {
+    // Pagination for traffic sources
+    const [trafficPage, setTrafficPage] = useState(1);
+    const TRAFFIC_PER_PAGE = 5;
   const [activeTab, setActiveTab] = useState<'dashboard' | 'profile' | 'subscription'>('dashboard');
   const [websiteUrl, setWebsiteUrl] = useState(currentUser.websiteUrl);
     const [stats, setStats] = useState<DailyStat[]>([]);
-  
+    // Filtered stats by user's allowed origin/domain
+
+
         const normalizedWebsite = normalizeDomain(currentUser.websiteUrl);
         const filteredStats = useMemo(() => {
             if (!normalizedWebsite) return stats;
@@ -92,7 +97,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
       };
   };
 
-  // Handlers
+  // --- Handlers ---
 
   const handleUpdateUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -155,7 +160,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
       });
   };
 
-  // Calculations
+  // --- Calculations ---
   
   const limit = PLAN_LIMITS[currentUser.plan];
   const usage = currentUser.usageMinutes;
@@ -193,7 +198,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
                     sources[site] = (sources[site] || 0) + s.minutes;
                 });
                 return Object.entries(sources).sort((a, b) => b[1] - a[1]);
-    }, [stats]);
+        }, [stats]);
+
+        const paginatedTrafficSources = useMemo(() => {
+            const start = (trafficPage - 1) * TRAFFIC_PER_PAGE;
+            return trafficSources.slice(start, start + TRAFFIC_PER_PAGE);
+        }, [trafficSources, trafficPage]);
 
         // Helper to normalize domains for comparison
         function normalizeDomain(url?: string) {
@@ -317,20 +327,34 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
                                </tr>
                            </thead>
                            <tbody>
-                                                             {trafficSources.map(([site, mins]) => {
-                                                                 const isUserOrigin = normalizeDomain(site) === normalizeDomain(currentUser.websiteUrl);
-                                                                 return (
-                                                                     <tr key={site} className={`border-b last:border-0 hover:bg-slate-50 ${isUserOrigin ? 'bg-indigo-50 font-bold' : ''}`}>
-                                                                         <td className="px-4 py-3 font-medium text-slate-700">
-                                                                             {site} {isUserOrigin && <span className="ml-2 px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-xs">Your Domain</span>}
-                                                                         </td>
-                                                                         <td className="px-4 py-3 text-right">{formatMinutes(mins)}</td>
-                                                                         <td className="px-4 py-3 text-right text-slate-500">
-                                                                             {((mins / (stats.reduce((a, b) => a + b.minutes, 0) || 1)) * 100).toFixed(1)}%
-                                                                         </td>
-                                                                     </tr>
-                                                                 );
-                                                             })}
+        {paginatedTrafficSources.map(([site, mins]) => {
+            const isUserOrigin = normalizeDomain(site) === normalizeDomain(currentUser.websiteUrl);
+            return (
+                <tr key={site} className={`border-b last:border-0 hover:bg-slate-50 ${isUserOrigin ? 'bg-indigo-50 font-bold' : ''}`}>
+                    <td className="px-4 py-3 font-medium text-slate-700">
+                        {site} {isUserOrigin && <span className="ml-2 px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-xs">Your Domain</span>}
+                    </td>
+                    <td className="px-4 py-3 text-right">{formatMinutes(mins)}</td>
+                    <td className="px-4 py-3 text-right text-slate-500">
+                        {((mins / (stats.reduce((a, b) => a + b.minutes, 0) || 1)) * 100).toFixed(1)}%
+                    </td>
+                </tr>
+            );
+        })}
+        {trafficSources.length > trafficPage * TRAFFIC_PER_PAGE && (
+            <tr>
+                <td colSpan={3} className="px-4 py-2 text-center">
+                    <button className="px-3 py-1 text-xs rounded bg-slate-100 hover:bg-indigo-100 text-indigo-700" onClick={() => setTrafficPage(p => p + 1)}>Show more</button>
+                </td>
+            </tr>
+        )}
+        {trafficPage > 1 && (
+            <tr>
+                <td colSpan={3} className="px-4 py-2 text-center">
+                    <button className="px-3 py-1 text-xs rounded bg-slate-100 hover:bg-indigo-100 text-indigo-700" onClick={() => setTrafficPage(p => p - 1)}>Show less</button>
+                </td>
+            </tr>
+        )}
                                {trafficSources.length === 0 && (
                                    <tr><td colSpan={3} className="px-4 py-4 text-center text-slate-400">No traffic data for this period</td></tr>
                                )}

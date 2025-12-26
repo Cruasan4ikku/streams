@@ -1,3 +1,82 @@
+const { webcrypto } = require('crypto');
+
+const JWK_B64 = "";
+const KEY_ID = "";
+const VIDEO_UID = "";
+
+const EXPIRES_IN_S = parseInt(process.env.EXPIRES_IN_S || '3600', 10);
+const ALLOW_COUNTRIES = (process.env.ALLOW_COUNTRIES || 'GB')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+
+function base64UrlFromBytes(bytes) {
+  return Buffer.from(bytes)
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+
+function base64UrlFromString(str) {
+  return base64UrlFromBytes(Buffer.from(str, 'utf8'));
+}
+
+function decodeB64ToUtf8(b64) {
+  // standard base64 -> utf8 (Cloudflare returns standard base64 here)
+  return Buffer.from(b64, 'base64').toString('utf8');
+}
+
+async function streamSignedToken() {
+  if (!JWK_B64 || !KEY_ID || !VIDEO_UID) {
+    console.error('Missing env vars. Set: JWK_B64, KEY_ID, VIDEO_UID');
+    process.exit(1);
+  }
+
+  const expiresIn = Math.floor(Date.now() / 1000) + EXPIRES_IN_S;
+
+  const header = { alg: 'RS256', kid: KEY_ID };
+
+  const payload = {
+    sub: VIDEO_UID,
+    kid: KEY_ID,
+    exp: expiresIn,
+    accessRules: [
+      { type: 'ip.geoip.country', action: 'allow', country: ALLOW_COUNTRIES },
+      { type: 'any', action: 'block' },
+    ],
+  };
+
+  const unsigned = `${base64UrlFromString(JSON.stringify(header))}.${base64UrlFromString(JSON.stringify(payload))}`;
+
+  const jwkJson = decodeB64ToUtf8(JWK_B64);
+  const jwk = JSON.parse(jwkJson);
+
+  const key = await webcrypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+
+  const sig = await webcrypto.subtle.sign(
+    { name: 'RSASSA-PKCS1-v1_5' },
+    key,
+    new TextEncoder().encode(unsigned)
+  );
+
+  return `${unsigned}.${base64UrlFromBytes(new Uint8Array(sig))}`;
+}
+
+(async () => {
+  const token = await streamSignedToken();
+  console.log(token);
+})().catch((err) => {
+  console.error(err?.stack || String(err));
+  process.exit(1);
+});
+
 let fetch;
 try {
   fetch = require('node-fetch');
@@ -9,7 +88,11 @@ try {
     throw new Error('node-fetch is not installed. Please run: npm install node-fetch');
   }
 }
-
+/**
+ * Get Cloudflare Stream playback links for a given video UID (REST API)
+ * @param {string} uid - The Cloudflare Stream video UID
+ * @returns {Promise<object>} The playback links object
+ */
 async function getStreamLink(uid) {
   if (!uid) throw new Error('Missing video uid');
   if (!CF_ACCOUNT_ID) throw new Error('Missing Cloudflare Account ID');
@@ -53,15 +136,40 @@ const cors = require('cors');
 const mysql = require('mysql2/promise');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const bcrypt = require('bcrypt');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Get Cloudflare Stream playback links for a given UID
 app.get('/api/videos/:uid/playback', async (req, res) => {
+  // --- Origin check for signed URL generation ---
+  const requestOrigin = req.headers['origin'] || req.headers['referer'] || '';
+  const videoId = req.params.uid;
+  if (!videoId) return res.status(400).json({ error: 'Missing video id' });
   try {
-    const result = await getStreamLink(req.params.uid);
-    res.json(result);
+    // Find video and allowed users
+    const [videoRows] = await pool.query('SELECT * FROM videos WHERE id = ? OR cf_uid = ?', [videoId, videoId]);
+    if (!videoRows.length) return res.status(404).json({ error: 'Video not found' });
+    const video = videoRows[0];
+    // Get allowed user ids for this video
+    const [permRows] = await pool.query('SELECT user_id FROM video_permissions WHERE video_id = ?', [video.id]);
+    const allowedUserIds = permRows.map(r => r.user_id);
+    if (!allowedUserIds.length) return res.status(403).json({ error: 'No allowed users for this video' });
+    // Get allowed origins for all users
+    const [userRows] = await pool.query('SELECT website_url FROM users WHERE id IN (?)', [allowedUserIds]);
+    const allowedOrigins = userRows.map(u => u.website_url).filter(Boolean);
+    // Always allow localhost for dev
+    allowedOrigins.push('localhost', '127.0.0.1:5500');
+    // Check if requestOrigin is allowed
+    const isAllowed = allowedOrigins.some(origin => requestOrigin.includes(origin));
+    if (!isAllowed) {
+      return res.status(403).json({ error: 'Origin not allowed for this video' });
+    }
+    // --- End origin check ---
+    // Use signStreamUrl to generate a signed playback URL
+    const signedUrl = await signStreamUrl(video.cf_uid, allowedOrigins);
+    res.json({ url: signedUrl });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -92,8 +200,89 @@ pool.getConnection()
     });
 
 // Middleware
+
 app.use(express.json());
+// Allow all origins for dev simplicity to prevent CORS errors during testing
 app.use(cors({ origin: '*' }));
+
+// Middleware to restrict analytics endpoints to allowed origins only
+const analyticsOriginCheckMiddleware = async (req, res, next) => {
+  // Only apply to analytics endpoints
+  const isListRequest = req.path.startsWith('/api/stats') || req.path.startsWith('/api/user/statistics');
+  if (!isListRequest) return next();
+
+  // Get request origin
+  const requestOrigin = req.headers['origin'] || req.headers['referer'] || '';
+  if (!requestOrigin) return res.status(403).json({ error: 'Missing Origin' });
+
+  try {
+    // Determine user(s) being queried
+    let userIds = [];
+    if (req.method === 'GET' && req.query.userId) {
+      userIds = Array.isArray(req.query.userId) ? req.query.userId : [req.query.userId];
+    } else if (req.method === 'GET' && req.query.uid) {
+      userIds = [req.query.uid];
+    } else if (req.method === 'POST' && req.body && req.body.userId) {
+      userIds = Array.isArray(req.body.userId) ? req.body.userId : [req.body.userId];
+    }
+    // If no userId specified, allow (for admin/global stats)
+    if (!userIds.length) return next();
+
+    // Get allowed origins for these users
+    const [userRows] = await pool.query('SELECT website_url FROM users WHERE id IN (?)', [userIds]);
+    const allowedOrigins = userRows.map(u => u.website_url).filter(Boolean);
+    // Always allow localhost for dev
+    allowedOrigins.push('localhost', '127.0.0.1:5500');
+    // Check if requestOrigin is allowed
+    const isAllowed = allowedOrigins.some(origin => requestOrigin.includes(origin));
+    if (!isAllowed) {
+      return res.status(403).json({ error: 'Origin not allowed for analytics' });
+    }
+    next();
+  } catch (err) {
+    return res.status(500).json({ error: 'Origin check failed' });
+  }
+};
+app.use(analyticsOriginCheckMiddleware);
+
+// Middleware to check allowed origins for video requests
+const videoOriginCheckMiddleware = async (req, res, next) => {
+  // Only apply to video playback, hls, stream-url endpoints
+  const isVideoRequest = req.path.startsWith('/api/videos/') && (req.path.includes('/playback') || req.path.includes('/hls') || req.path.includes('/stream-url'));
+  if (!isVideoRequest) return next();
+
+  // Extract video id and partner id if present
+  const videoId = req.params.uid || req.params.id;
+  const partnerId = req.query.partnerId || req.body?.partnerId;
+  // Get request origin
+  const requestOrigin = req.headers['origin'] || req.headers['referer'] || '';
+  if (!videoId) return res.status(400).json({ error: 'Missing video id' });
+
+  try {
+    // Find video and allowed users
+    const [videoRows] = await pool.query('SELECT * FROM videos WHERE id = ? OR cf_uid = ?', [videoId, videoId]);
+    if (!videoRows.length) return res.status(404).json({ error: 'Video not found' });
+    const video = videoRows[0];
+    // Get allowed user ids for this video
+    const [permRows] = await pool.query('SELECT user_id FROM video_permissions WHERE video_id = ?', [video.id]);
+    const allowedUserIds = permRows.map(r => r.user_id);
+    if (!allowedUserIds.length) return res.status(403).json({ error: 'No allowed users for this video' });
+    // Get allowed origins for all users
+    const [userRows] = await pool.query('SELECT website_url FROM users WHERE id IN (?)', [allowedUserIds]);
+    const allowedOrigins = userRows.map(u => u.website_url).filter(Boolean);
+    // Always allow localhost for dev
+    allowedOrigins.push('localhost', '127.0.0.1:5500');
+    // Check if requestOrigin is allowed
+    const isAllowed = allowedOrigins.some(origin => requestOrigin.includes(origin));
+    if (!isAllowed) {
+      return res.status(403).json({ error: 'Origin not allowed for this video' });
+    }
+    next();
+  } catch (err) {
+    return res.status(500).json({ error: 'Origin check failed' });
+  }
+};
+app.use(videoOriginCheckMiddleware);
 
 // Request Logger
 app.use((req, res, next) => {
@@ -101,7 +290,46 @@ app.use((req, res, next) => {
     next();
 });
 
-// CLOUDFLARE CONFIG
+// --- CLOUDFLARE CONFIG ---
+  /**
+   * Paginated endpoint to list allowed origins for a video
+   * GET /api/videos/:uid/allowed-origins?page=1&pageSize=10
+   */
+  app.get('/api/videos/:uid/allowed-origins', async (req, res) => {
+    const videoId = req.params.uid;
+    const page = parseInt(req.query.page) || 1;
+    const pageSize = parseInt(req.query.pageSize) || 10;
+    if (!videoId) return res.status(400).json({ error: 'Missing video id' });
+    try {
+      // Find video and allowed users
+      const [videoRows] = await pool.query('SELECT * FROM videos WHERE id = ? OR cf_uid = ?', [videoId, videoId]);
+      if (!videoRows.length) return res.status(404).json({ error: 'Video not found' });
+      const video = videoRows[0];
+      // Get allowed user ids for this video
+      const [permRows] = await pool.query('SELECT user_id FROM video_permissions WHERE video_id = ?', [video.id]);
+      const allowedUserIds = permRows.map(r => r.user_id);
+      if (!allowedUserIds.length) return res.status(403).json({ error: 'No allowed users for this video' });
+      // Get allowed origins for all users
+      const [userRows] = await pool.query('SELECT website_url FROM users WHERE id IN (?)', [allowedUserIds]);
+      let allowedOrigins = userRows.map(u => u.website_url).filter(Boolean);
+      // Always allow localhost for dev
+      allowedOrigins.push('localhost', '127.0.0.1:5500');
+      // Pagination logic
+      const total = allowedOrigins.length;
+      const start = (page - 1) * pageSize;
+      const end = start + pageSize;
+      const paginatedOrigins = allowedOrigins.slice(start, end);
+      res.json({
+        origins: paginatedOrigins,
+        page,
+        pageSize,
+        total,
+        hasMore: end < total
+      });
+    } catch (err) {
+      return res.status(500).json({ error: 'Failed to fetch allowed origins' });
+    }
+  });
 
 const CF_STREAM_DOMAIN = process.env.CF_STREAM_DOMAIN || 'customer-xyz.cloudflarestream.com';
 const CF_KEY_ID = process.env.CF_STREAM_KEY_ID;
@@ -111,7 +339,7 @@ const CF_PRIVATE_KEY = process.env.CF_STREAM_RSA_PRIVATE_KEY
 
 // Cloudflare Stream API configuration (for creating videos from a URL)
 const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID;
-const CF_API_TOKEN = process.env.CF_API_TOKEN; 
+const CF_API_TOKEN = process.env.CF_API_TOKEN; // must have Stream:Edit permissions
 
 // Cloudflare SDK client
 let Cloudflare;
@@ -121,76 +349,6 @@ try {
   Cloudflare = null;
 }
 
-const client = Cloudflare
-  ? new Cloudflare({ apiToken: CF_API_TOKEN })
-  : null;
-
-async function getStreamEmbed(uid) {
-  if (!client) throw new Error('Cloudflare SDK not installed');
-  if (!uid) throw new Error('Missing video uid');
-  if (!CF_ACCOUNT_ID) throw new Error('Missing Cloudflare Account ID');
-  try {
-    const url = `https://${CF_STREAM_DOMAIN}/e/${uid}.m3u8`;
-    console.log('[Cloudflare Stream URL]', url);
-    return { url };
-  } catch (error) {
-    console.error('Error building stream url:', error);
-    throw error;
-  }
-}
-
-module.exports.getStreamEmbed = getStreamEmbed;
-
-app.get('/api/videos/:uid/hls', async (req, res) => {
-  try {
-    const { uid } = req.params;
-    const { getStreamLink } = require('./backend/server.js');
-    const result = await getStreamLink(uid);
-    res.json({ hls: result.hls });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Get statistics for a specific user (User Statistics)
-app.get('/api/user/statistics', async (req, res) => {
-  const userId = req.query.userId;
-  if (!userId) return res.status(400).json({ error: 'userId is required' });
-  try {
-    const [[userStats]] = await pool.query(
-      'SELECT u.id, u.name, u.email, u.usage_minutes, u.last_active, COUNT(v.id) as videoCount FROM users u LEFT JOIN videos v ON v.id IN (SELECT video_id FROM video_permissions WHERE user_id = u.id) WHERE u.id = ? GROUP BY u.id',
-      [userId]
-    );
-    if (!userStats) return res.status(404).json({ error: 'User not found' });
-    const originsToMonitor = allowedOrigins(userStats);
-    console.log(`[UserAnalytics] WebsiteURL: ${userStats.website_url}, AllowedOrigins:`, originsToMonitor);
-
-    // Fetch stats for all allowed origins (origin or site)
-    const [dailyStats] = await pool.query(
-      'SELECT date, SUM(minutes) as minutes, origin, site FROM daily_stats WHERE (origin IN (?) OR site IN (?)) AND date BETWEEN ? AND ? GROUP BY date, origin, site ORDER BY date DESC LIMIT 30',
-      [originsToMonitor, originsToMonitor, req.query.startDate, req.query.endDate]
-    );
-    console.log(`[UserAnalytics] Fetched stats for origins:`, originsToMonitor, 'from', req.query.startDate, 'to', req.query.endDate);
-
-    res.json({
-      ...userStats,
-      dailyStats
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Function to get allowed origins for a user
-const allowedOrigins = (user) => {
-  const origins = [];
-  if (user.website_url) {
-    origins.push(user.website_url);
-  }
-  // For testing, allow specific origins
-  origins.push('http://127.0.0.1:5500', 'http://127.0.0.1:5501', 'http://localhost:5173', 'https://attendance-grain-green-symbols.trycloudflare.com/');
-  return origins;
-};
 
 // Function to fetch CloudFlare analytics via GraphQL
 const getCloudflareAnalytics = async (startDate, endDate) => {
@@ -242,6 +400,132 @@ const getCloudflareAnalytics = async (startDate, endDate) => {
   return json.data.viewer.accounts[0].streamMinutesViewedAdaptiveGroups;
 };
 
+// --- PERIODIC ANALYTICS SYNC JOB ---
+const SYNC_INTERVAL_MINUTES = 10; // how often to sync (minutes)
+async function syncCloudflareAnalyticsToMySQL() {
+  try {
+    const now = new Date();
+    const endDate = now.toISOString().split('T')[0];
+    const startDate = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString().split('T')[0]; // last 24h
+    const analytics = await getCloudflareAnalytics(startDate, endDate);
+    for (const item of analytics) {
+      const uid = item?.dimensions?.uid || item?.videoId || item?.uid;
+      const minutes = Number(item?.sum?.minutesViewed || item?.sum?.timeViewedMinutes || item?.minutes || 0);
+      if (!uid || !minutes) continue;
+      // Find video (no partner_id)
+      const [videoRows] = await pool.query('SELECT id FROM videos WHERE cf_uid = ?', [uid]);
+      if (!videoRows.length) continue;
+      const videoId = videoRows[0].id;
+      // Try to get the partner_id and website_url for this video
+      const [permRows] = await pool.query('SELECT user_id FROM video_permissions WHERE video_id = ?', [videoId]);
+      const partnerId = permRows.length > 0 ? permRows[0].user_id : null;
+      let site = 'Direct';
+      let userRows = [];
+      if (partnerId) {
+        [userRows] = await pool.query('SELECT website_url FROM users WHERE id = ?', [partnerId]);
+        if (userRows.length > 0 && userRows[0].website_url) {
+          site = userRows[0].website_url;
+        }
+      }
+      // Debug logging
+      console.log('[CF Analytics Sync] videoId:', videoId, 'partnerId:', partnerId, 'userRows:', userRows);
+      // Upsert into daily_stats, use NULL or 0 for partner_id
+      await pool.query(
+        `INSERT INTO daily_stats (date, partner_id, video_id, site, minutes) VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE minutes = VALUES(minutes)`,
+        [endDate, partnerId, videoId, site, minutes]
+      );
+    }
+    console.log(`[Analytics Sync] Synced Cloudflare analytics to MySQL for ${startDate} to ${endDate}`);
+  } catch (err) {
+    console.error('[Analytics Sync] Error syncing analytics:', err);
+  }
+}
+setInterval(syncCloudflareAnalyticsToMySQL, SYNC_INTERVAL_MINUTES * 60 * 1000);
+// Optionally, run once on startup
+syncCloudflareAnalyticsToMySQL();
+
+const client = Cloudflare
+  ? new Cloudflare({ apiToken: CF_API_TOKEN })
+  : null;
+
+/**
+ * Get Cloudflare Stream embed info for a given video UID
+ * @param {string} uid - The Cloudflare Stream video UID
+ * @returns {Promise<object>} The embed info object
+ */
+async function getStreamEmbed(uid) {
+  if (!client) throw new Error('Cloudflare SDK not installed');
+  if (!uid) throw new Error('Missing video uid');
+  if (!CF_ACCOUNT_ID) throw new Error('Missing Cloudflare Account ID');
+  try {
+    const url = `https://${CF_STREAM_DOMAIN}/e/${uid}.m3u8`;
+    console.log('[Cloudflare Stream URL]', url);
+    return { url };
+  } catch (error) {
+    console.error('Error building stream url:', error);
+    throw error;
+  }
+}
+
+module.exports.getStreamEmbed = getStreamEmbed;
+
+app.get('/api/videos/:uid/hls', async (req, res) => {
+  try {
+    const { uid } = req.params;
+    const { getStreamLink } = require('./backend/server.js');
+    const result = await getStreamLink(uid);
+    res.json({ hls: result.hls });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Get statistics for a specific user (User Statistics)
+app.get('/api/user/statistics', async (req, res) => {
+  // In a real app, you would get userId from authentication (e.g., JWT or session)
+  // For demo, allow userId as a query param
+  const userId = req.query.userId;
+  if (!userId) return res.status(400).json({ error: 'userId is required' });
+  try {
+    // Example: total minutes watched, number of videos, last active, etc.
+    const [[userStats]] = await pool.query(
+      'SELECT u.id, u.name, u.email, u.usage_minutes, u.last_active, COUNT(v.id) as videoCount FROM users u LEFT JOIN videos v ON v.id IN (SELECT video_id FROM video_permissions WHERE user_id = u.id) WHERE u.id = ? GROUP BY u.id',
+      [userId]
+    );
+    if (!userStats) return res.status(404).json({ error: 'User not found' });
+    // Optionally, fetch more detailed stats (e.g., daily breakdown)
+    // Get allowed origins for user
+    const originsToMonitor = allowedOrigins(userStats);
+    console.log(`[UserAnalytics] WebsiteURL: ${userStats.website_url}, AllowedOrigins:`, originsToMonitor);
+
+    // Fetch stats for all allowed origins (origin or site)
+    const [dailyStats] = await pool.query(
+      'SELECT date, SUM(minutes) as minutes, origin, site FROM daily_stats WHERE (origin IN (?) OR site IN (?)) AND date BETWEEN ? AND ? GROUP BY date, origin, site ORDER BY date DESC LIMIT 30',
+      [originsToMonitor, originsToMonitor, req.query.startDate, req.query.endDate]
+    );
+    console.log(`[UserAnalytics] Fetched stats for origins:`, originsToMonitor, 'from', req.query.startDate, 'to', req.query.endDate);
+
+    res.json({
+      ...userStats,
+      dailyStats
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Function to get allowed origins for a user
+const allowedOrigins = (user) => {
+  const origins = [];
+  if (user.website_url) {
+    origins.push(user.website_url);
+  }
+  // For testing, allow specific origins
+  origins.push('http://127.0.0.1:5500', 'http://127.0.0.1:5503', 'http://localhost:5173', 'https://attendance-grain-green-symbols.trycloudflare.com/');
+  return origins;
+};
+
 // Create a Cloudflare Stream direct upload URL (browser uploads file directly to CF)
 const createDirectUploadUrl = async (meta = {}) => {
   if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
@@ -262,9 +546,9 @@ const createDirectUploadUrl = async (meta = {}) => {
       body: JSON.stringify({
         maxDurationSeconds: 360,
         allowedOrigins: [
-          '127.0.0.1:5502',    
+          '127.0.0.1:5501',    
           '127.0.0.1:5500',   
-          '127.0.0.1:5501',
+          '127.0.0.1:5503',
           'attendance-grain-green-symbols.trycloudflare.com',    
         ],
         meta,
@@ -296,11 +580,23 @@ app.post('/api/videos/direct-upload-url', async (req, res) => {
   }
 });
     
-const signStreamUrl = (videoId, allowedReferrers = []) => {
+const signStreamUrl = async (videoId, allowedReferrers = []) => {
   if (!CF_PRIVATE_KEY) {
     return `https://${CF_STREAM_DOMAIN}/${videoId}/manifest/video.m3u8`;
   }
-  const expiry = Math.floor(Date.now() / 1000) + (6 * 60 * 60); 
+  let durationSeconds = 0;
+  try {
+    // Try to get video duration from DB
+    if (pool) {
+      // Try both id and cf_uid
+      const [rows] = await pool.query('SELECT duration FROM videos WHERE id = ? OR cf_uid = ?', [videoId, videoId]);
+      if (rows && rows.length > 0 && rows[0].duration) {
+        durationSeconds = Number(rows[0].duration) || 0;
+      }
+    }
+  } catch (e) { /* ignore */ }
+  // Default expiry is 6h, double it by adding duration
+  const expiry = Math.floor(Date.now() / 1000) + (6 * 60 * 60) + durationSeconds;
   let accessRules;
   if (allowedReferrers.length > 0) {
     accessRules = allowedReferrers.map(referrer => ({
@@ -342,37 +638,152 @@ app.post('/api/auth/login', async (req, res) => {
     if (rows.length > 0) {
       const user = rows[0];
       if (user.status === 'BLOCKED') return res.status(403).json({ error: 'Account blocked' });
+      
+      // For non-social login, verify password
+      if (!isSocial) {
+        if (!password) {
+          return res.status(400).json({ error: 'Password is required' });
+        }
+        if (!user.password) {
+          return res.status(400).json({ error: 'This account was created with social login. Please use social login or reset your password.' });
+        }
+        const isValidPassword = await bcrypt.compare(password, user.password);
+        if (!isValidPassword) {
+          return res.status(401).json({ error: 'Invalid password' });
+        }
+      }
+      
       await pool.query('UPDATE users SET last_active = NOW() WHERE id = ?', [user.id]);
       user.usageMinutes = parseFloat(user.usage_minutes || 0);
       user.websiteUrl = user.website_url;
       user.billingCycleStart = user.created_at; 
-      return res.json(user);
+      
+      // Generate JWT token
+      const token = jwt.sign(
+        { userId: user.id, email: user.email, role: user.role },
+        process.env.JWT_SECRET || 'your-secret-key',
+        { expiresIn: '24h' }
+      );
+      
+      return res.json({ ...user, token });
     } else {
+      // User doesn't exist
       if (isSocial) {
+        // Create new user for social login
         const id = crypto.randomUUID();
         const newUser = { id, email, name, role: 'USER', status: 'ACTIVE', plan: 'FREE', provider: provider || 'GOOGLE', usage_minutes: 0 };
-        await pool.query('INSERT INTO users (id, email, name, role, status, plan, provider) VALUES (?, ?, ?, ?, ?, ?, ?)', [id, email, name, 'USER', 'ACTIVE', 'FREE', provider]);
-        return res.json({ ...newUser, usageMinutes: 0, websiteUrl: '' });
+        await pool.query('INSERT INTO users (id, email, name, role, status, plan, provider, usage_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [id, email, name, 'USER', 'ACTIVE', 'FREE', provider, 0]);
+        
+        // Generate JWT token for new user
+        const token = jwt.sign(
+          { userId: id, email, role: 'USER' },
+          process.env.JWT_SECRET || 'your-secret-key',
+          { expiresIn: '24h' }
+        );
+        
+        return res.json({ ...newUser, usageMinutes: 0, websiteUrl: '', billingCycleStart: new Date().toISOString(), token });
+      } else {
+        return res.status(404).json({ error: 'User not found' });
       }
-      return res.status(404).json({ error: 'User not found' });
     }
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
+app.post('/api/auth/logout', (req, res) => {
+    // For stateless JWT, logout is handled client-side by removing the token
+    res.json({ success: true, message: 'Logged out successfully' });
+});
+
 app.post('/api/auth/register', async (req, res) => {
-    const { email, name, role } = req.body;
+  const { name, email, password, role = 'USER' } = req.body;
+  
+  // Validation
+  if (!name || !email || !password) {
+    return res.status(400).json({ error: 'Name, email, and password are required' });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters long' });
+  }
+  
+  try {
+    // Check if user already exists
+    const [existing] = await pool.query('SELECT id FROM users WHERE email = ?', [email]);
+    if (existing.length > 0) {
+      return res.status(400).json({ error: 'User already exists with this email' });
+    }
+    
+    // Hash the password
+    const hashedPassword = await bcrypt.hash(password, 10);
+    
+    // Create new user
+    const id = crypto.randomUUID();
+    await pool.query(
+      'INSERT INTO users (id, email, name, password, role, status, plan, provider, usage_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', 
+      [id, email, name, hashedPassword, role, 'ACTIVE', 'FREE', 'EMAIL', 0]
+    );
+    
+    // Generate JWT token
+    const token = jwt.sign(
+      { userId: id, email, role },
+      process.env.JWT_SECRET || 'your-secret-key',
+      { expiresIn: '24h' }
+    );
+    
+    const user = { id, email, name, role, status: 'ACTIVE', plan: 'FREE', provider: 'EMAIL', usageMinutes: 0, websiteUrl: '', billingCycleStart: new Date().toISOString() };
+    res.json({ ...user, token });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// JWT Authentication Middleware
+const authenticateToken = (req, res, next) => {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
+
+    if (!token) {
+        return res.status(401).json({ error: 'Access token required' });
+    }
+
+    jwt.verify(token, process.env.JWT_SECRET || 'your-secret-key', (err, user) => {
+        if (err) {
+            return res.status(403).json({ error: 'Invalid or expired token' });
+        }
+        req.user = user;
+        next();
+    });
+};
+
+// Middleware to get current user from token (optional auth)
+const optionalAuth = (req, res, next) => {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.split(' ')[1];
+
+    if (token) {
+        jwt.verify(token, process.env.JWT_SECRET || 'your-secret-key', (err, user) => {
+            if (!err) {
+                req.user = user;
+            }
+        });
+    }
+    next();
+};
+
+// Get current user info from token
+app.get('/api/auth/me', authenticateToken, async (req, res) => {
     try {
-        const id = crypto.randomUUID();
-        await pool.query('INSERT INTO users (id, email, name, role, status, plan, provider) VALUES (?, ?, ?, ?, ?, ?, ?)', [id, email, name, role || 'USER', 'ACTIVE', 'FREE', 'EMAIL']);
-        const [rows] = await pool.query('SELECT * FROM users WHERE id = ?', [id]);
+        const [rows] = await pool.query('SELECT * FROM users WHERE id = ?', [req.user.userId]);
+        if (rows.length === 0) return res.status(404).json({ error: 'User not found' });
+        
         const user = rows[0];
-        user.usageMinutes = 0;
-        user.websiteUrl = '';
+        user.usageMinutes = parseFloat(user.usage_minutes || 0);
+        user.websiteUrl = user.website_url;
+        user.billingCycleStart = user.created_at;
+        
         res.json(user);
     } catch (err) {
-        if (err.code === 'ER_DUP_ENTRY') return res.status(400).json({ error: 'Email already exists' });
         res.status(500).json({ error: err.message });
     }
 });
@@ -450,22 +861,38 @@ app.get('/api/videos', async (req, res) => {
         const [allUsers] = await pool.query('SELECT id, website_url FROM users');
         const userMap = new Map(allUsers.map(u => [u.id, u.website_url]));
 
-        const mappedVideos = rows.map(v => {
+        const mappedVideos = await Promise.all(rows.map(async v => {
              const allowedUserIds = v.allowed_users ? v.allowed_users.split(',') : [];
              const allowedOrigins = allowedUserIds.map(uid => userMap.get(uid)).filter(url => !!url);
+             
+             // Fetch actual thumbnail from CloudFlare
+             let thumbnailUrl = v.thumbnail_url;
+             try {
+                 const streamInfo = await getStreamLink(v.cf_uid);
+                 if (streamInfo.poster) {
+                     thumbnailUrl = streamInfo.poster;
+                 }
+             } catch (error) {
+                 console.warn(`Failed to fetch thumbnail for video ${v.cf_uid}:`, error.message);
+                 // Fall back to default if API call fails
+                 thumbnailUrl = thumbnailUrl || `https://customer-${process.env.CF_ACCOUNT_ID || 'demo'}.cloudflarestream.com/${v.cf_uid}/thumbnails/thumbnail.jpg`;
+             }
+             
              return {
                  id: v.id, cfUid: v.cf_uid, title: v.title, filename: 'video.mp4', accessType: v.access_type,
                  allowedUserIds, allowedOrigins, uploadDate: v.upload_date, duration: v.duration, status: v.status,
-                 thumbnailUrl: v.thumbnail_url || `https://customer-${process.env.CF_ACCOUNT_ID || 'demo'}.cloudflarestream.com/${v.cf_uid}/thumbnails/thumbnail.jpg`,
+                 thumbnailUrl,
                  playbackUrl: `https://${CF_STREAM_DOMAIN}/${v.cf_uid}/manifest/video.m3u8`
              };
-        });
+        }));
         res.json({ data: mappedVideos, total: countResult[0].total });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
 });
 
+// Create a video by providing a source URL; this will create the asset in Cloudflare Stream
+// and then insert a corresponding record in the `videos` table.
 app.post('/api/videos/from-url', async (req, res) => {
     const { title, sourceUrl, accessType, allowedUserIds } = req.body;
 
@@ -620,8 +1047,15 @@ app.get('/api/videos/:id/stream-url', async (req, res) => {
         const [videoRows] = await pool.query('SELECT v.cf_uid FROM videos v JOIN video_permissions vp ON v.id = vp.video_id WHERE v.id = ? AND vp.user_id = ?', [req.params.id, partnerId]);
         if (videoRows.length === 0) return res.status(404).json({ error: 'Video not found or not assigned to this user' });
 
-        const allowedReferrers = allowedOrigins(user);
-        const signedUrl = signStreamUrl(videoRows[0].cf_uid, allowedReferrers);
+        // Get all allowed users for this video and their website URLs
+        const [permRows] = await pool.query('SELECT user_id FROM video_permissions WHERE video_id = ?', [req.params.id]);
+        const allowedUserIds = permRows.map(r => r.user_id);
+        const [allowedUserRows] = await pool.query('SELECT website_url FROM users WHERE id IN (?)', [allowedUserIds]);
+        const allowedReferrers = allowedUserRows.map(u => u.website_url).filter(Boolean);
+        // Always allow localhost for dev
+        allowedReferrers.push('localhost', '127.0.0.1:5500', '127.0.0.1:5503');
+
+        const signedUrl = await signStreamUrl(videoRows[0].cf_uid, allowedReferrers);
         console.log('Generated stream URL:', signedUrl);
         res.json({ streamUrl: signedUrl });
     } catch (err) {
@@ -630,21 +1064,38 @@ app.get('/api/videos/:id/stream-url', async (req, res) => {
 });
 
 app.get('/api/stats', async (req, res) => {
-    const { userId, startDate, endDate } = req.query;
-    try {
-      let query = `SELECT ds.date, ds.minutes, ds.site, v.id as videoId FROM daily_stats ds JOIN users u ON ds.partner_id = u.id JOIN videos v ON ds.video_id = v.id WHERE ds.date >= ? AND ds.date <= ?`;
-      const params = [startDate, endDate];
-      if (userId) { query += ' AND ds.partner_id = ?'; params.push(userId); }
-      console.log('[API /api/stats] userId:', userId, 'startDate:', startDate, 'endDate:', endDate);
-      console.log('[API /api/stats] SQL:', query);
-      console.log('[API /api/stats] params:', params);
-      const [rows] = await pool.query(query, params);
-      console.log('[API /api/stats] rows:', rows);
-      res.json(rows.map(r => ({ date: r.date, minutes: parseFloat(r.minutes), site: r.site || 'Direct', videoId: r.videoId })));
-    } catch (err) {
-      res.status(500).json({ error: err.message });
+  try {
+    // Disable cache for analytics
+    res.set('Cache-Control', 'no-store');
+    // Accept multiple possible query param names for user id
+    const userId = req.query.userId || req.query.user_id || req.query.partnerId || req.query.partner_id;
+    // Accept multiple date param variants and provide sensible defaults
+    let startDate = req.query.startDate || req.query.start_date;
+    let endDate = req.query.endDate || req.query.end_date;
+
+    const today = new Date();
+    if (!endDate) endDate = today.toISOString().split('T')[0];
+    if (!startDate) {
+      const d = new Date(today);
+      d.setDate(d.getDate() - 30); // default to last 30 days
+      startDate = d.toISOString().split('T')[0];
     }
-  });
+
+    const params = [startDate, endDate];
+    let query = `SELECT ds.date, ds.minutes, ds.site, v.id as videoId FROM daily_stats ds JOIN users u ON ds.partner_id = u.id JOIN videos v ON ds.video_id = v.id WHERE ds.date >= ? AND ds.date <= ?`;
+    if (userId) { query += ' AND ds.partner_id = ?'; params.push(userId); }
+
+    console.log('[API /api/stats] userId:', userId, 'startDate:', startDate, 'endDate:', endDate);
+    console.log('[API /api/stats] SQL:', query);
+    console.log('[API /api/stats] params:', params);
+
+    const [rows] = await pool.query(query, params);
+    console.log('[API /api/stats] rows:', rows && rows.length ? rows.length : 0);
+    res.json(rows.map(r => ({ date: r.date, minutes: parseFloat(r.minutes), site: r.site || 'Direct', videoId: r.videoId })));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 app.post('/api/session', async (req, res) => {
   const { videoId, partnerId } = req.body;
@@ -671,8 +1122,15 @@ app.post('/api/session', async (req, res) => {
     const [videoRows] = await pool.query('SELECT v.cf_uid FROM videos v JOIN video_permissions vp ON v.id = vp.video_id WHERE v.id = ? AND vp.user_id = ?', [videoId, partnerId]);
     if (videoRows.length === 0) return res.status(404).json({ error: 'Video not found or not assigned to this user' });
 
-    const allowedReferrers = allowedOrigins(user);
-    const signedUrl = signStreamUrl(videoRows[0].cf_uid, allowedReferrers);
+    // Get all allowed users for this video and their website URLs
+    const [permRows] = await pool.query('SELECT user_id FROM video_permissions WHERE video_id = ?', [videoId]);
+    const allowedUserIds = permRows.map(r => r.user_id);
+    const [allowedUserRows] = await pool.query('SELECT website_url FROM users WHERE id IN (?)', [allowedUserIds]);
+    const allowedReferrers = allowedUserRows.map(u => u.website_url).filter(Boolean);
+    // Always allow localhost for dev
+    allowedReferrers.push('localhost', '127.0.0.1:5500', '127.0.0.1:5503', '127.0.0.1:5502');
+
+    const signedUrl = await signStreamUrl(videoRows[0].cf_uid, allowedReferrers);
     const tokenId = crypto.randomUUID();
     console.log('Generated stream URL:', signedUrl);
     await pool.query('INSERT INTO stream_sessions (token_id, video_id, partner_id, signed_url) VALUES (?, ?, ?, ?)', [tokenId, videoId, partnerId, signedUrl]);
@@ -693,7 +1151,7 @@ app.post('/api/track', async (req, res) => {
       console.log('Invalid session for token:', token_id);
       return res.status(400).json({ error: 'Invalid session' });
     }
-    const { partner_id } = sessionRows[0];
+    const { partner_id } = sessionRows[0]; // Fix typo: always use partner_id
     const [userRows] = await pool.query('SELECT website_url FROM users WHERE id = ?', [partner_id]);
     if (userRows.length === 0) {
       console.log('User not found for partner_id:', partner_id);
@@ -703,9 +1161,9 @@ app.post('/api/track', async (req, res) => {
     // For testing, allow specific origins
     const allowedOrigins = [
       'http://127.0.0.1:5500',
-      'http://127.0.0.1:5501',
+      'http://127.0.0.1:5503',
       'http://localhost:5173',
-      'https://attendance-grain-green-symbols.trycloudflare.com/'
+      'https://attendance-grain-green-symbols.trycloudflare.com',
     ];
     const normalizeUrl = (url) => url ? url.replace(/^https?:\/\//, '').replace(/\/$/, '') : '';
     const normalizedReferrer = normalizeUrl(referrer);
@@ -742,4 +1200,70 @@ app.post('/api/track', async (req, res) => {
 
 app.listen(PORT, () => {
   console.log(`Backend Server running on port ${PORT}`);
+});
+
+// Route to generate a signed Cloudflare Stream token for a video
+app.get('/api/cloudflare/signed-token/:videoUid', async (req, res) => {
+  try {
+    const videoUID = req.params.videoUid;
+    if (!videoUID) return res.status(400).json({ error: 'Missing video UID' });
+
+    // These should be securely loaded from env/config in production
+    const jwkB64 = process.env.CF_STREAM_JWK_B64 || process.env.JWK_B64 || JWK_B64;
+    const keyID = process.env.CF_STREAM_KEY_ID || process.env.KEY_ID || KEY_ID;
+    const expiresTimeInS = parseInt(process.env.CF_STREAM_TOKEN_EXPIRES || '3600', 10);
+
+    const encoder = new TextEncoder();
+    const expiresIn = Math.floor(Date.now() / 1000) + expiresTimeInS;
+    const headers = {
+      alg: 'RS256',
+      kid: keyID,
+    };
+    const data = {
+      sub: videoUID,
+      kid: keyID,
+      exp: expiresIn,
+      accessRules: [
+        { type: 'any', action: 'allow' },
+      ],
+    };
+
+    function base64UrlFromBytes(bytes) {
+      return Buffer.from(bytes)
+        .toString('base64')
+        .replace(/=/g, '')
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_');
+    }
+    function base64UrlFromString(str) {
+      return base64UrlFromBytes(Buffer.from(str, 'utf8'));
+    }
+
+    const token = `${base64UrlFromString(JSON.stringify(headers))}.${base64UrlFromString(JSON.stringify(data))}`;
+
+    // Decode JWK from base64url to JSON
+    const jwkJson = Buffer.from(jwkB64, 'base64').toString('utf8');
+    const jwk = JSON.parse(jwkJson);
+
+    const key = await webcrypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+
+    const signature = await webcrypto.subtle.sign(
+      { name: 'RSASSA-PKCS1-v1_5' },
+      key,
+      encoder.encode(token)
+    );
+
+    const signedToken = `${token}.${base64UrlFromBytes(new Uint8Array(signature))}`;
+    // Only return the signed token and expiry, never the JWK or private key
+    res.json({ token: signedToken, expires: expiresIn });
+  } catch (err) {
+    console.error('Error generating signed token:', err);
+    res.status(500).json({ error: 'Failed to generate signed token' });
+  }
 });

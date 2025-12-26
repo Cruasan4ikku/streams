@@ -3,10 +3,40 @@ import { User, UserRole, Video, DailyStat, SubscriptionPlan, AuthProvider } from
 // Base URL for backend API (must point to Express)
 const BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:3000/api').replace(/\/$/, '');
 
+// JWT Token management
+let authToken: string | null = null;
+
+export const setAuthToken = (token: string | null) => {
+  authToken = token;
+  if (token) {
+    localStorage.setItem('authToken', token);
+  } else {
+    localStorage.removeItem('authToken');
+  }
+};
+
+export const getAuthToken = (): string | null => {
+  if (!authToken) {
+    authToken = localStorage.getItem('authToken');
+  }
+  return authToken;
+};
+
 // Helper to handle fetch errors
 const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...options.headers as Record<string, string>,
+  };
+
+  // Add JWT token if available
+  const token = getAuthToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
   try {
-    const res = await fetch(url, options);
+    const res = await fetch(url, { ...options, headers });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
       if (res.status === 404) console.error(`[API] 404 Not Found: ${url}`);
@@ -25,26 +55,57 @@ const fetchWithAuth = async (url: string, options: RequestInit = {}) => {
 };
 
 export const ApiService = {
-  // AUTH
+  // --- AUTH ---
   async login(email: string, password?: string, isSocial = false, name?: string, provider?: AuthProvider) {
     const res = await fetchWithAuth(`${BASE_URL}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password, isSocial, name, provider }),
     });
-    return (await res.json()) as User;
+    const userData = (await res.json()) as User & { token: string };
+    
+    // Store the JWT token
+    if (userData.token) {
+      setAuthToken(userData.token);
+    }
+    
+    // Remove token from user object before returning
+    const { token, ...user } = userData;
+    return user;
   },
 
-  async register(name: string, email: string, role: UserRole) {
+  async register(name: string, email: string, password: string, role: UserRole) {
     const res = await fetchWithAuth(`${BASE_URL}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, email, role }),
+      body: JSON.stringify({ name, email, password, role }),
     });
+    const userData = (await res.json()) as User & { token: string };
+    
+    // Store the JWT token
+    if (userData.token) {
+      setAuthToken(userData.token);
+    }
+    
+    // Remove token from user object before returning
+    const { token, ...user } = userData;
+    return user;
+  },
+
+  async logout() {
+    setAuthToken(null);
+    const res = await fetchWithAuth(`${BASE_URL}/auth/logout`, {
+      method: 'POST',
+    });
+    return await res.json();
+  },
+
+  async getCurrentUser() {
+    const res = await fetchWithAuth(`${BASE_URL}/auth/me`);
     return (await res.json()) as User;
   },
 
-  // USERS
+  // --- USERS ---
   async getUsersPaginated(page: number, limit: number, filters?: any) {
     const params = new URLSearchParams({
       page: page.toString(),
@@ -75,7 +136,7 @@ export const ApiService = {
     await fetchWithAuth(`${BASE_URL}/users/${id}`, { method: 'DELETE' });
   },
 
-  // VIDEOS
+  // --- VIDEOS ---
   async getVideos(page: number, limit: number, userId?: string) {
     const params = new URLSearchParams({ page: page.toString(), limit: limit.toString() });
     if (userId) params.append('userId', userId);
@@ -104,7 +165,7 @@ export const ApiService = {
     await fetchWithAuth(`${BASE_URL}/videos/${id}`, { method: 'DELETE' });
   },
 
-  // STATS 
+  // --- STATS ---
   async getStats(userId?: string, startDate?: string, endDate?: string) {
     const params = new URLSearchParams();
     if (userId) params.append('userId', userId);
@@ -115,7 +176,7 @@ export const ApiService = {
     return (await res.json()) as DailyStat[];
   },
 
-  // SUBSCRIPTIONS
+  // --- SUBSCRIPTIONS ---
   async upgradeSubscription(userId: string, newPlan: SubscriptionPlan) {
     return this.updateUser(userId, { plan: newPlan });
   },
@@ -125,7 +186,7 @@ export const ApiService = {
     return { success: true, message: 'Subscription cancelled' };
   },
 
-  // TRACKING / SESSIONS
+  // --- TRACKING / SESSIONS ---
   async generateSession(partnerId: string, videoId: string) {
     const res = await fetchWithAuth(`${BASE_URL}/session`, {
       method: 'POST',
@@ -135,7 +196,7 @@ export const ApiService = {
     return await res.json();
   },
 
-  // CLOUDFLARE DIRECT UPLOAD
+  // --- CLOUDFLARE DIRECT UPLOAD ---
   async getDirectUploadUrl(title?: string) {
     const res = await fetchWithAuth(`${BASE_URL}/videos/direct-upload-url`, {
       method: 'POST',

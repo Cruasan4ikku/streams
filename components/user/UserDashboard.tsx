@@ -14,68 +14,83 @@ import { Button } from '../ui/Button';
 import { VideoPlayer } from '../ui/VideoPlayer';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { CreditCard, LayoutDashboard, Play, ChevronLeft, ChevronRight, Check, BarChart3, Globe, Shield } from 'lucide-react';
+import { VideoGallery } from './VideoGallery';
 
 interface UserDashboardProps {
   currentUser: User;
   onUpdateUser: (user: User) => void;
 }
 
-type StatPeriod = 'week' | 'month' | 'prevMonth';
+type StatPeriod = 'week' | 'month';
 
 export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpdateUser }) => {
-    // Pagination for traffic sources
-    const [trafficPage, setTrafficPage] = useState(1);
-    const TRAFFIC_PER_PAGE = 5;
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'profile' | 'subscription'>('dashboard');
-  const [websiteUrl, setWebsiteUrl] = useState(currentUser.websiteUrl);
-    const [stats, setStats] = useState<DailyStat[]>([]);
-    // Filtered stats by user's allowed origin/domain
 
+        // Pagination for traffic sources
+        const [trafficPage, setTrafficPage] = useState(1);
+        const TRAFFIC_PER_PAGE = 5;
+        const [activeTab, setActiveTab] = useState<'dashboard' | 'gallery' | 'profile' | 'subscription'>('dashboard');
+        const [websiteUrl, setWebsiteUrl] = useState(currentUser.websiteUrl);
+
+        const [videoPage, setVideoPage] = useState(1);
+        const [stats, setStats] = useState<DailyStat[]>([]);
+        // Filtered stats by user's allowed origin/domain
 
         const normalizedWebsite = normalizeDomain(currentUser.websiteUrl);
         const filteredStats = useMemo(() => {
-            if (!normalizedWebsite) return stats;
-            return stats.filter(s => normalizeDomain(s.site) === normalizedWebsite || normalizeDomain(s.origin) === normalizedWebsite);
+                if (!normalizedWebsite) return stats;
+                return stats.filter(s => normalizeDomain(s.site) === normalizedWebsite || normalizeDomain(s.origin) === normalizedWebsite);
         }, [stats, normalizedWebsite]);
-  const [userVideos, setUserVideos] = useState<Video[]>([]);
-  
-  // Statistics Filter State
-  const [selectedPeriod, setSelectedPeriod] = useState<StatPeriod>('month');
-  const [isLoadingStats, setIsLoadingStats] = useState(false);
 
-  // Modal States
-  const [playingVideo, setPlayingVideo] = useState<{url: string, title: string, tokenId?: string} | null>(null);
-  
-  // Pagination State
-  const [videoPage, setVideoPage] = useState(1);
-  const [totalVideos, setTotalVideos] = useState(0);
-  const ITEMS_PER_PAGE = 5;
+        const [userVideos, setUserVideos] = useState<Video[]>(() => {
+            const cached = localStorage.getItem(`userVideos_${currentUser.id}`);
+            return cached ? JSON.parse(cached) : [];
+        });
+        const [totalVideos, setTotalVideos] = useState(() => {
+            const cached = localStorage.getItem(`userVideosTotal_${currentUser.id}`);
+            return cached ? Number(cached) : 0;
+        });
 
-  // Tracking Refs
-  const lastTrackTimeRef = useRef<number>(0);
+        // Reset filter (websiteUrl) when changing page or tab
+        useEffect(() => {
+            setWebsiteUrl(currentUser.websiteUrl);
+        }, [videoPage, activeTab, currentUser.websiteUrl]);
+        const ITEMS_PER_PAGE = 5;
 
-  // Initial Data Fetch
-  useEffect(() => {
-    refreshData();
-  }, [currentUser.id, videoPage, selectedPeriod]);
+        // Statistics Filter State
+        const [selectedPeriod, setSelectedPeriod] = useState<StatPeriod>('month');
+        const [isLoadingStats, setIsLoadingStats] = useState(false);
+
+        // Modal States
+        const [playingVideo, setPlayingVideo] = useState<{url: string, title: string, tokenId?: string} | null>(null);
+
+        // Tracking Refs
+        const lastTrackTimeRef = useRef<number>(0);
+
+        // Initial Data Fetch
+        useEffect(() => {
+            refreshData();
+        }, [currentUser.id, videoPage, selectedPeriod]);
 
     const refreshData = async () => {
         try {
-                // 1. Fetch Videos
-                const videoData = await ApiService.getVideos(videoPage, ITEMS_PER_PAGE, currentUser.id);
-                setUserVideos(videoData.data);
-                setTotalVideos(videoData.total);
+            // 1. Fetch Videos
+            const videoData = await ApiService.getVideos(videoPage, ITEMS_PER_PAGE, currentUser.id);
+            setUserVideos(videoData.data);
+            setTotalVideos(videoData.total);
+            // Cache video list and total
+            localStorage.setItem(`userVideos_${currentUser.id}`, JSON.stringify(videoData.data));
+            localStorage.setItem(`userVideosTotal_${currentUser.id}`, String(videoData.total));
 
-                // 2. Fetch Stats
-                setIsLoadingStats(true);
-                const { start, end } = getDateRange(selectedPeriod);
-                console.log('[UserDashboard] Fetching stats for websiteUrl:', currentUser.websiteUrl, 'from', start, 'to', end);
-                const statData = await ApiService.getStats(currentUser.id, start, end);
-                console.log('[UserDashboard] statData:', statData);
-                setStats(statData);
-                setIsLoadingStats(false);
+            // 2. Fetch Stats
+            setIsLoadingStats(true);
+            const { start, end } = getDateRange(selectedPeriod);
+            console.log('[UserDashboard] Fetching stats for websiteUrl:', currentUser.websiteUrl, 'from', start, 'to', end);
+            const statData = await ApiService.getStats(currentUser.id, start, end);
+            console.log('[UserDashboard] statData:', statData);
+            setStats(statData);
+            setIsLoadingStats(false);
         } catch (e) {
-                console.error("Failed to load dashboard data", e);
+            console.error("Failed to load dashboard data", e);
         }
     };
 
@@ -86,10 +101,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
           start.setDate(end.getDate() - 7);
       } else if (period === 'month') {
           start.setDate(1);
-      } else if (period === 'prevMonth') {
-          start.setMonth(start.getMonth() - 1);
-          start.setDate(1);
-          end.setDate(0);
       }
       return { 
           start: start.toISOString().split('T')[0], 
@@ -163,7 +174,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
   // --- Calculations ---
   
   const limit = PLAN_LIMITS[currentUser.plan];
-  const usage = currentUser.usageMinutes;
+  const usage = stats.reduce((acc, s) => acc + s.minutes, 0);
   const remaining = limit === Infinity ? 'Unlimited' : Math.max(0, limit - usage);
   const progress = limit === 0 ? 100 : Math.min(100, (usage / (limit === Infinity ? 10000 : limit)) * 100);
 
@@ -220,24 +231,24 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
   return (
     <div className="space-y-6">
       {/* Overview Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
-          <div className="flex justify-between items-start mb-4">
-            <div>
-              <p className="text-slate-500 text-sm font-medium">Current Plan</p>
-              <h3 className="text-2xl font-bold text-slate-900 mt-1">{currentUser.plan}</h3>
-            </div>
-            <div className="p-2 bg-indigo-50 rounded-lg text-indigo-600">
-              <CreditCard size={20} />
-            </div>
-          </div>
-          <div className="w-full bg-slate-100 rounded-full h-2 mb-2">
-            <div className="bg-indigo-600 h-2 rounded-full transition-all duration-500" style={{ width: `${progress}%` }}></div>
-          </div>
-          <p className="text-xs text-slate-500">
-            {usage} mins used of {limit === Infinity ? 'Unlimited' : limit}
-          </p>
-        </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
+                    <div className="flex justify-between items-start mb-4">
+                        <div>
+                            <p className="text-slate-500 text-sm font-medium">Current Plan</p>
+                            <h3 className="text-2xl font-bold text-slate-900 mt-1">{currentUser.plan}</h3>
+                        </div>
+                        <div className="p-2 bg-indigo-50 rounded-lg text-indigo-600">
+                            <CreditCard size={20} />
+                        </div>
+                    </div>
+                    <div className="w-full bg-slate-100 rounded-full h-2 mb-2">
+                        <div className="bg-indigo-600 h-2 rounded-full transition-all duration-500" style={{ width: `${progress}%` }}></div>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                        {`${usage} min used of ${limit === Infinity ? 'Unlimited' : limit} min`}
+                    </p>
+                </div>
 
         <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
           <div className="flex justify-between items-start">
@@ -254,7 +265,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
           <div className="mt-4 flex gap-2">
               <button onClick={() => setSelectedPeriod('week')} className={`px-2 py-1 text-xs rounded ${selectedPeriod === 'week' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100'}`}>Week</button>
               <button onClick={() => setSelectedPeriod('month')} className={`px-2 py-1 text-xs rounded ${selectedPeriod === 'month' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100'}`}>Month</button>
-              <button onClick={() => setSelectedPeriod('prevMonth')} className={`px-2 py-1 text-xs rounded ${selectedPeriod === 'prevMonth' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100'}`}>Prev</button>
           </div>
         </div>
 
@@ -280,6 +290,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
       <div className="flex space-x-1 bg-slate-100 p-1 rounded-lg w-full md:w-auto self-start inline-flex">
           <button onClick={() => setActiveTab('dashboard')} className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${activeTab === 'dashboard' ? 'bg-white shadow text-indigo-600' : 'text-slate-600 hover:text-slate-900'}`}>
              <div className="flex items-center gap-2"><LayoutDashboard size={16}/> Content & Stats</div>
+          </button>
+          <button onClick={() => setActiveTab('gallery')} className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${activeTab === 'gallery' ? 'bg-white shadow text-indigo-600' : 'text-slate-600 hover:text-slate-900'}`}>
+             <div className="flex items-center gap-2"><Play size={16}/> Video Gallery</div>
           </button>
           <button onClick={() => setActiveTab('profile')} className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${activeTab === 'profile' ? 'bg-white shadow text-indigo-600' : 'text-slate-600 hover:text-slate-900'}`}>
              <div className="flex items-center gap-2"><Shield size={16}/> Security & Domain</div>
@@ -323,7 +336,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
                                <tr>
                                    <th className="px-4 py-3">Source Domain</th>
                                    <th className="px-4 py-3 text-right">Minutes</th>
-                                   <th className="px-4 py-3 text-right">%</th>
                                </tr>
                            </thead>
                            <tbody>
@@ -332,31 +344,28 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
             return (
                 <tr key={site} className={`border-b last:border-0 hover:bg-slate-50 ${isUserOrigin ? 'bg-indigo-50 font-bold' : ''}`}>
                     <td className="px-4 py-3 font-medium text-slate-700">
-                        {site} {isUserOrigin && <span className="ml-2 px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 text-xs">Your Domain</span>}
+                        {site} {isUserOrigin}
                     </td>
                     <td className="px-4 py-3 text-right">{formatMinutes(mins)}</td>
-                    <td className="px-4 py-3 text-right text-slate-500">
-                        {((mins / (stats.reduce((a, b) => a + b.minutes, 0) || 1)) * 100).toFixed(1)}%
-                    </td>
                 </tr>
             );
         })}
         {trafficSources.length > trafficPage * TRAFFIC_PER_PAGE && (
             <tr>
-                <td colSpan={3} className="px-4 py-2 text-center">
+                <td colSpan={2} className="px-4 py-2 text-center">
                     <button className="px-3 py-1 text-xs rounded bg-slate-100 hover:bg-indigo-100 text-indigo-700" onClick={() => setTrafficPage(p => p + 1)}>Show more</button>
                 </td>
             </tr>
         )}
         {trafficPage > 1 && (
             <tr>
-                <td colSpan={3} className="px-4 py-2 text-center">
+                <td colSpan={2} className="px-4 py-2 text-center">
                     <button className="px-3 py-1 text-xs rounded bg-slate-100 hover:bg-indigo-100 text-indigo-700" onClick={() => setTrafficPage(p => p - 1)}>Show less</button>
                 </td>
             </tr>
         )}
                                {trafficSources.length === 0 && (
-                                   <tr><td colSpan={3} className="px-4 py-4 text-center text-slate-400">No traffic data for this period</td></tr>
+                                   <tr><td colSpan={2} className="px-4 py-4 text-center text-slate-400">No traffic data for this period</td></tr>
                                )}
                            </tbody>
                        </table>
@@ -377,18 +386,29 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
                    ) : (
                        userVideos.map(video => (
                            <div key={video.id} className="group flex gap-3 p-2 rounded-lg hover:bg-slate-50 cursor-pointer border border-transparent hover:border-slate-100 transition-all" onClick={() => handlePlayVideo(video)}>
-                               <div className="w-24 h-16 bg-slate-200 rounded-md overflow-hidden relative flex-shrink-0">
-                                   <img src={video.thumbnailUrl} alt="" className="w-full h-full object-cover" />
-                                   <div className="absolute inset-0 bg-black/20 group-hover:bg-black/40 transition-colors flex items-center justify-center">
-                                       <Play size={20} className="text-white opacity-0 group-hover:opacity-100 transition-opacity" fill="currentColor" />
-                                   </div>
-                               </div>
-                               <div className="flex-1 min-w-0">
-                                   <h4 className="text-sm font-medium text-slate-900 truncate group-hover:text-indigo-600 transition-colors">{video.title}</h4>
-                                   <p className="text-xs text-slate-500 mt-1">{video.duration ? `${video.duration}m` : 'Unknown'}</p>
-                                   <div className="flex items-center gap-1 mt-1">
-                                       <span className="text-[10px] px-1.5 py-0.5 bg-amber-50 text-amber-700 rounded border border-amber-100">Restricted</span>
-                                   </div>
+                                                             <div className="w-24 h-16 bg-slate-200 rounded-md overflow-hidden relative flex-shrink-0">
+                                                                     {video.thumbnailUrl ? (
+                                                                         <img 
+                                                                             src={video.thumbnailUrl} 
+                                                                             alt="" 
+                                                                             className="w-full h-full object-cover" 
+                                                                             onError={e => {
+                                                                                 const target = e.target as HTMLImageElement;
+                                                                                 target.style.display = 'none';
+                                                                                 const caption = target.nextElementSibling as HTMLElement;
+                                                                                 if (caption) caption.style.display = 'flex';
+                                                                             }}
+                                                                         />
+                                                                     ) : null}
+                                                                     <div style={{display: video.thumbnailUrl ? 'none' : 'flex'}} className="absolute inset-0 bg-slate-100 text-slate-500 text-xs items-center justify-center px-2 text-center">
+                                                                         Thumbnail unavailable
+                                                                     </div>
+                                                                     <div className="absolute inset-0 bg-black/20 group-hover:bg-black/40 transition-colors flex items-center justify-center">
+                                                                             <Play size={20} className="text-white opacity-0 group-hover:opacity-100 transition-opacity" fill="currentColor" />
+                                                                     </div>
+                                                             </div>
+                               <div className="flex-1 min-w-0 flex items-center" style={{ minHeight: '4rem' }}>
+                                   <h4 className="text-base font-medium text-slate-900 group-hover:text-indigo-600 transition-colors whitespace-normal break-words leading-snug">{video.title}</h4>
                                </div>
                            </div>
                        ))
@@ -403,6 +423,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
                </div>
            </div>
         </div>
+      )}
+
+      {/* Video Gallery Tab */}
+      {activeTab === 'gallery' && (
+        <VideoGallery currentUser={currentUser} />
       )}
 
       {/* Security Tab (Domain Locking) */}
@@ -467,7 +492,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
                             <ul className="space-y-3 mb-8 flex-1">
                                 <li className="flex items-center gap-2 text-sm text-slate-600">
                                     <Check size={16} className="text-green-500"/> 
-                                    {PLAN_LIMITS[plan] === 0 ? 'No Streaming' : `${PLAN_LIMITS[plan].toLocaleString()} Mins / Month`}
+                                    {PLAN_LIMITS[plan] === 0 ? '20 Mins / Month' : `${PLAN_LIMITS[plan].toLocaleString()} Mins / Month`}
                                 </li>
                                 <li className="flex items-center gap-2 text-sm text-slate-600">
                                     <Check size={16} className="text-green-500"/> Domain Locking

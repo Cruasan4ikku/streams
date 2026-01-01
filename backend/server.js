@@ -1,8 +1,177 @@
+const fs = require("fs");
+const { pipeline } = require("stream/promises");
+require("dotenv").config();
+
+let fetch;
+try {
+  fetch = require('node-fetch');
+  if (fetch.default) fetch = fetch.default;
+} catch (e) {
+  if (typeof globalThis.fetch === 'function') {
+    fetch = globalThis.fetch;
+  } else {
+    throw new Error('node-fetch is not installed. Please run: npm install node-fetch');
+  }
+}
+
+async function main() {
+
+  const CF_API_TOKEN = process.env.CF_API_TOKEN;
+  const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID;
+  // Prefer env VIDEO_UID, fallback to hardcoded if present
+  let VIDEO_UID = process.env.VIDEO_UID || "494835a5c8dc2c13f5a82e27ce198d7c";
+  console.log('Raw VIDEO_UID:', JSON.stringify(VIDEO_UID));
+  VIDEO_UID = VIDEO_UID.trim().replace(/^['"`]+|['"`;]+$/g, '');
+  console.log('Sanitized VIDEO_UID:', JSON.stringify(VIDEO_UID));
+
+  if (!CF_API_TOKEN || !CF_ACCOUNT_ID) {
+    throw new Error("Missing CF_API_TOKEN or CF_ACCOUNT_ID");
+  }
+  if (!VIDEO_UID) {
+    throw new Error("Missing VIDEO_UID. Set it in your environment variables or code.");
+  }
+
+  const headers = {
+    Authorization: `Bearer ${CF_API_TOKEN}`,
+  };
+
+  console.log("Account ID:", CF_ACCOUNT_ID);
+
+  const verifyRes = await fetch(
+    "https://api.cloudflare.com/client/v4/user/tokens/verify",
+    { headers }
+  );
+  console.log(await verifyRes.json());
+
+  // Check VIDEO_UID format (should be 32 hex chars)
+  if (!/^[a-f0-9]{32}$/.test(VIDEO_UID)) {
+    throw new Error(`VIDEO_UID appears invalid: "${VIDEO_UID}"`);
+  }
+
+  // Fetch the signed token for the video
+  const tokenRes = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${VIDEO_UID}/token`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${CF_API_TOKEN}`,
+      },
+    }
+  );
+  const tokenJson = await tokenRes.json();
+  if (!tokenJson.success) {
+    console.error('Cloudflare API error:', tokenJson.errors);
+    if (tokenJson.errors && Array.isArray(tokenJson.errors)) {
+      for (const err of tokenJson.errors) {
+        if (err.code === 10003) {
+          console.error('Cloudflare 10003: Not Found. Check that VIDEO_UID and CF_ACCOUNT_ID are correct and the video exists in your account.');
+        }
+      }
+    }
+    throw new Error('Failed to get signed token');
+  }
+  const token = tokenJson.result?.token;
+  if (!token) {
+    console.error('Unexpected token response:', tokenJson);
+    throw new Error("No token returned");
+  }
+
+  const url = `https://customer-ponh772jlaezhbud.cloudflarestream.com/${token}/thumbnails/thumbnail.jpg`;
+  const res = await fetch(url);
+
+  await pipeline(res.body, fs.createWriteStream("thumbnail.jpg"));
+  console.log("Thumbnail saved");
+
+  const videoUrl = `https://customer-ponh772jlaezhbud.cloudflarestream.com/${token}/manifest/video.mp4`;
+  const videoRes = await fetch(videoUrl);
+
+  if (!videoRes.ok) {
+    throw new Error(`Failed to download video: ${videoRes.status}`);
+    // The following lines are unreachable after throw, so moved before throw if needed
+    // console.log("Video URL:", videoUrl);
+    // console.log("Attempting to download video from URL:", videoUrl);
+  }
+
+  await pipeline(videoRes.body, fs.createWriteStream("video.mp4"));
+  console.log("Video saved to video.mp4");
+}
+
+main().catch(console.error);
+
+/**
+ * Generate a Cloudflare Stream playback URL with JWT token
+ * @param {string} videoId - The Cloudflare Stream video UID
+ * @returns {Promise<string>} - The playback URL with JWT token
+ */
+async function getSignedStreamUrl(videoId) {
+  if (!CF_API_TOKEN || !CF_ACCOUNT_ID) throw new Error('Missing CF_API_TOKEN or CF_ACCOUNT_ID');
+  const apiUrl = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${videoId}/token`;
+  const res = await fetch(apiUrl, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${CF_API_TOKEN}`,
+      'Content-Type': 'application/json',
+    },
+  });
+  const data = await res.json();
+  if (!data.success) throw new Error('Failed to get signed token: ' + JSON.stringify(data.errors));
+  const token = data.result.token;
+  return {
+    videoUrl: `https://customer-ponh772jlaezhbud.cloudflarestream.com/${token}/manifest/video.m3u8`,
+    thumbnailUrl: `https://customer-ponh772jlaezhbud.cloudflarestream.com/${token}/thumbnails/thumbnail.jpg`,
+  };
+}
 const { webcrypto } = require('crypto');
 
-const JWK_B64 = "";
-const KEY_ID = "";
-const VIDEO_UID = "";
+// Cloudflare Stream signed playback URL (HLS)
+
+// Example usage: get a signed HLS URL after fetching the token
+async function printSignedHLSUrl() {
+
+  const CF_API_TOKEN = process.env.CF_API_TOKEN;
+  const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID;
+  let VIDEO_UID = process.env.VIDEO_UID || "";
+
+  VIDEO_UID = VIDEO_UID.trim().replace(/^['"`]+|['"`;]+$/g, '');
+
+  if (!CF_API_TOKEN || !CF_ACCOUNT_ID || !VIDEO_UID) {
+    throw new Error("Missing CF_API_TOKEN, CF_ACCOUNT_ID, or VIDEO_UID");
+  }
+
+  const tokenRes = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${VIDEO_UID}/token`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${CF_API_TOKEN}`,
+      },
+    }
+  );
+
+  const tokenJson = await tokenRes.json();
+
+  if (!tokenJson.success) {
+    throw new Error(
+      'Failed to get signed token: ' + JSON.stringify(tokenJson.errors)
+    );
+  }
+
+  const streamToken = tokenJson.result?.token;
+
+  if (!streamToken) {
+    throw new Error('No token returned');
+  }
+
+  const playbackUrl =
+    `https://${CF_STREAM_DOMAIN}/${VIDEO_UID}/manifest/video.m3u8?token=${streamToken}`;
+
+  console.log('Signed HLS URL:', playbackUrl);
+}
+
+printSignedHLSUrl().catch(console.error);
+
+// Uncomment to test:
+// printSignedHLSUrl().catch(console.error);
 
 const EXPIRES_IN_S = parseInt(process.env.EXPIRES_IN_S || '3600', 10);
 const ALLOW_COUNTRIES = (process.env.ALLOW_COUNTRIES || 'GB')
@@ -33,20 +202,19 @@ async function streamSignedToken() {
     process.exit(1);
   }
 
-  const expiresIn = Math.floor(Date.now() / 1000) + EXPIRES_IN_S;
+  const expiresIn = Math.floor(Date.now() / 1000) + 3600;
 
+
+  // Manually construct JWT header and payload, then sign with JWK
+  // Use KEY_ID as a raw string, not JSON-encoded
   const header = { alg: 'RS256', kid: KEY_ID };
-
+  // Add missing claims and ensure numeric timestamps
   const payload = {
     sub: VIDEO_UID,
     kid: KEY_ID,
+    nbf: expiresIn - 7200, // Example: 2 hours before expiry
     exp: expiresIn,
-    accessRules: [
-      { type: 'ip.geoip.country', action: 'allow', country: ALLOW_COUNTRIES },
-      { type: 'any', action: 'block' },
-    ],
   };
-
   const unsigned = `${base64UrlFromString(JSON.stringify(header))}.${base64UrlFromString(JSON.stringify(payload))}`;
 
   const jwkJson = decodeB64ToUtf8(JWK_B64);
@@ -77,17 +245,6 @@ async function streamSignedToken() {
   process.exit(1);
 });
 
-let fetch;
-try {
-  fetch = require('node-fetch');
-  if (fetch.default) fetch = fetch.default;
-} catch (e) {
-  if (typeof globalThis.fetch === 'function') {
-    fetch = globalThis.fetch;
-  } else {
-    throw new Error('node-fetch is not installed. Please run: npm install node-fetch');
-  }
-}
 /**
  * Get Cloudflare Stream playback links for a given video UID (REST API)
  * @param {string} uid - The Cloudflare Stream video UID
@@ -157,8 +314,25 @@ app.get('/api/videos/:uid/playback', async (req, res) => {
     const allowedUserIds = permRows.map(r => r.user_id);
     if (!allowedUserIds.length) return res.status(403).json({ error: 'No allowed users for this video' });
     // Get allowed origins for all users
-    const [userRows] = await pool.query('SELECT website_url FROM users WHERE id IN (?)', [allowedUserIds]);
-    const allowedOrigins = userRows.map(u => u.website_url).filter(Boolean);
+    const [userRows] = await pool.query('SELECT website_url, plan FROM users WHERE id IN (?)', [allowedUserIds]);
+    let allowedOrigins = userRows.map(u => u.website_url).filter(Boolean);
+    // Enforce plan origin limit: get the highest plan among allowed users
+    let plan = 'FREE';
+    if (userRows.length > 0) {
+      // Use the highest plan (PRO > BASIC > FREE)
+      const planOrder = { 'FREE': 1, 'BASIC': 2, 'PRO': 3 };
+      plan = userRows.reduce((acc, u) => planOrder[u.plan] > planOrder[acc] ? u.plan : acc, 'FREE');
+    }
+    // Get plan origin limit from plans table
+    let originLimit = 1;
+    try {
+      const [planRows] = await pool.query('SELECT origin_limit FROM plans WHERE name = ?', [plan]);
+      if (planRows.length > 0) originLimit = planRows[0].origin_limit;
+    } catch (e) { /* fallback to default */ }
+    // If allowedOrigins exceeds limit, ignore all origins (block access)
+    if (allowedOrigins.length > originLimit) {
+      allowedOrigins = [];
+    }
     // Always allow localhost for dev
     allowedOrigins.push('localhost', '127.0.0.1:5500');
     // Check if requestOrigin is allowed
@@ -167,8 +341,15 @@ app.get('/api/videos/:uid/playback', async (req, res) => {
       return res.status(403).json({ error: 'Origin not allowed for this video' });
     }
     // --- End origin check ---
-    // Use signStreamUrl to generate a signed playback URL
-    const signedUrl = await signStreamUrl(video.cf_uid, allowedOrigins);
+    // Get signed token from our endpoint
+    const tokenResponse = await fetch(`http://localhost:${PORT}/api/cloudflare/signed-token/${video.cf_uid}`);
+    if (!tokenResponse.ok) {
+      const error = await tokenResponse.text();
+      console.error('Failed to get signed token:', error);
+      return res.status(500).json({ error: 'Failed to generate signed URL' });
+    }
+    const { token } = await tokenResponse.json();
+    const signedUrl = `https://${CF_STREAM_DOMAIN}/${video.cf_uid}/manifest/video.m3u8?token=${token}`;
     res.json({ url: signedUrl });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -598,20 +779,10 @@ const signStreamUrl = async (videoId, allowedReferrers = []) => {
   // Default expiry is 6h, double it by adding duration
   const expiry = Math.floor(Date.now() / 1000) + (6 * 60 * 60) + durationSeconds;
   let accessRules;
-  if (allowedReferrers.length > 0) {
-    accessRules = allowedReferrers.map(referrer => ({
-      type: 'referrer',
-      action: 'allow',
-      data: { origin: [referrer + '/*'] }
-    }));
-  } else {
-    accessRules = [{ type: 'any', action: 'allow' }];
-  }
   const payload = {
     sub: videoId,
     exp: expiry,
-    nbf: Math.floor(Date.now() / 1000) - 60,
-    accessRules: accessRules
+    nbf: Math.floor(Date.now() / 1000) - 60
   };
   // Change to HS256 if using symmetric key
   const token = jwt.sign(payload, CF_PRIVATE_KEY, { algorithm: 'HS256' }); // Assuming CF_PRIVATE_KEY is the symmetric key
@@ -1047,15 +1218,15 @@ app.get('/api/videos/:id/stream-url', async (req, res) => {
         const [videoRows] = await pool.query('SELECT v.cf_uid FROM videos v JOIN video_permissions vp ON v.id = vp.video_id WHERE v.id = ? AND vp.user_id = ?', [req.params.id, partnerId]);
         if (videoRows.length === 0) return res.status(404).json({ error: 'Video not found or not assigned to this user' });
 
-        // Get all allowed users for this video and their website URLs
-        const [permRows] = await pool.query('SELECT user_id FROM video_permissions WHERE video_id = ?', [req.params.id]);
-        const allowedUserIds = permRows.map(r => r.user_id);
-        const [allowedUserRows] = await pool.query('SELECT website_url FROM users WHERE id IN (?)', [allowedUserIds]);
-        const allowedReferrers = allowedUserRows.map(u => u.website_url).filter(Boolean);
-        // Always allow localhost for dev
-        allowedReferrers.push('localhost', '127.0.0.1:5500', '127.0.0.1:5503');
-
-        const signedUrl = await signStreamUrl(videoRows[0].cf_uid, allowedReferrers);
+        // Get signed token from our endpoint
+        const tokenResponse = await fetch(`http://localhost:${PORT}/api/cloudflare/signed-token/${videoRows[0].cf_uid}`);
+        if (!tokenResponse.ok) {
+          const error = await tokenResponse.text();
+          console.error('Failed to get signed token:', error);
+          return res.status(500).json({ error: 'Failed to generate signed URL' });
+        }
+        const { token } = await tokenResponse.json();
+        const signedUrl = `https://${CF_STREAM_DOMAIN}/${videoRows[0].cf_uid}/manifest/video.m3u8?token=${token}`;
         console.log('Generated stream URL:', signedUrl);
         res.json({ streamUrl: signedUrl });
     } catch (err) {
@@ -1128,9 +1299,17 @@ app.post('/api/session', async (req, res) => {
     const [allowedUserRows] = await pool.query('SELECT website_url FROM users WHERE id IN (?)', [allowedUserIds]);
     const allowedReferrers = allowedUserRows.map(u => u.website_url).filter(Boolean);
     // Always allow localhost for dev
-    allowedReferrers.push('localhost', '127.0.0.1:5500', '127.0.0.1:5503', '127.0.0.1:5502');
+    allowedReferrers.push('localhost', '127.0.0.1:5500', '127.0.0.1:5503');
 
-    const signedUrl = await signStreamUrl(videoRows[0].cf_uid, allowedReferrers);
+    // Get signed token from our endpoint
+    const tokenResponse = await fetch(`http://localhost:${PORT}/api/cloudflare/signed-token/${videoRows[0].cf_uid}`);
+    if (!tokenResponse.ok) {
+      const error = await tokenResponse.text();
+      console.error('Failed to get signed token:', error);
+      return res.status(500).json({ error: 'Failed to generate signed URL' });
+    }
+    const { token } = await tokenResponse.json();
+    const signedUrl = `https://${CF_STREAM_DOMAIN}/${videoRows[0].cf_uid}/manifest/video.m3u8?token=${token}`;
     const tokenId = crypto.randomUUID();
     console.log('Generated stream URL:', signedUrl);
     await pool.query('INSERT INTO stream_sessions (token_id, video_id, partner_id, signed_url) VALUES (?, ?, ?, ?)', [tokenId, videoId, partnerId, signedUrl]);
@@ -1208,26 +1387,64 @@ app.get('/api/cloudflare/signed-token/:videoUid', async (req, res) => {
     const videoUID = req.params.videoUid;
     if (!videoUID) return res.status(400).json({ error: 'Missing video UID' });
 
+    // Get video and allowed origins from database
+    const [videoRows] = await pool.query(
+      `SELECT v.*, GROUP_CONCAT(vp.user_id) as allowed_users 
+       FROM videos v 
+       LEFT JOIN video_permissions vp ON v.id = vp.video_id 
+       WHERE v.cf_uid = ? 
+       GROUP BY v.id`,
+      [videoUID]
+    );
+
+    if (videoRows.length === 0) {
+      return res.status(404).json({ error: 'Video not found' });
+    }
+
+    const video = videoRows[0];
+    const allowedUserIds = video.allowed_users ? video.allowed_users.split(',') : [];
+    
+    // Get website URLs for allowed users
+    let allowedOrigins = [];
+    if (allowedUserIds.length > 0) {
+      const [userRows] = await pool.query(
+        'SELECT website_url FROM users WHERE id IN (?) AND website_url IS NOT NULL',
+        [allowedUserIds]
+      );
+      allowedOrigins = userRows.map(u => u.website_url).filter(url => url);
+    }
+
+    // Add localhost for development
+    allowedOrigins.push('localhost', '127.0.0.1:5500');
+
+    // Log request headers for debugging
+    console.log('--- Cloudflare Signed Token Debug ---');
+    console.log('Video UID:', videoUID);
+    console.log('Allowed origins:', allowedOrigins);
+    console.log('Request Origin:', req.headers['origin']);
+    console.log('Request Referer:', req.headers['referer']);
+
     // These should be securely loaded from env/config in production
     const jwkB64 = process.env.CF_STREAM_JWK_B64 || process.env.JWK_B64 || JWK_B64;
     const keyID = process.env.CF_STREAM_KEY_ID || process.env.KEY_ID || KEY_ID;
-    const expiresTimeInS = parseInt(process.env.CF_STREAM_TOKEN_EXPIRES || '3600', 10);
+    const expiresTimeInS = 3600; // 1 hour lifetime for signed tokens
 
     const encoder = new TextEncoder();
-    const expiresIn = Math.floor(Date.now() / 1000) + expiresTimeInS;
+    const expiresIn = Math.floor(Date.now() / 1000) + 3600;
     const headers = {
       alg: 'RS256',
       kid: keyID,
     };
+
+    // Use 'any' access rule to allow all clients (no domain locking)
+    const accessRules = [{ type: 'any', action: 'allow' }];
+    console.log('Access rules:', JSON.stringify(accessRules, null, 2));
+
     const data = {
       sub: videoUID,
-      kid: keyID,
       exp: expiresIn,
-      accessRules: [
-        { type: 'any', action: 'allow' },
-      ],
     };
-
+    console.log('Token payload:', JSON.stringify(data, null, 2));
     function base64UrlFromBytes(bytes) {
       return Buffer.from(bytes)
         .toString('base64')
@@ -1240,26 +1457,51 @@ app.get('/api/cloudflare/signed-token/:videoUid', async (req, res) => {
     }
 
     const token = `${base64UrlFromString(JSON.stringify(headers))}.${base64UrlFromString(JSON.stringify(data))}`;
+  // If you want to use jsonwebtoken for signing (recommended):
+  // const jwt = require('jsonwebtoken');
+  // const signedToken = jwt.sign(data, process.env.STREAM_PRIVATE_KEY || 'dummy', {
+  //   algorithm: 'RS256',
+  //   keyid: keyID,
+  //   header: { alg: 'RS256', kid: keyID }
+  // });
 
     // Decode JWK from base64url to JSON
     const jwkJson = Buffer.from(jwkB64, 'base64').toString('utf8');
     const jwk = JSON.parse(jwkJson);
+    console.log('Decoded JWK kid:', jwk.kid);
+    console.log('Using keyID:', keyID);
 
-    const key = await webcrypto.subtle.importKey(
-      'jwk',
-      jwk,
-      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-      false,
-      ['sign']
-    );
+    let key;
+    try {
+      key = await webcrypto.subtle.importKey(
+        'jwk',
+        jwk,
+        { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+        false,
+        ['sign']
+      );
+      console.log('Key imported successfully');
+    } catch (keyError) {
+      console.error('Key import failed:', keyError.message);
+      return res.status(500).json({ error: 'Invalid JWK key' });
+    }
 
-    const signature = await webcrypto.subtle.sign(
-      { name: 'RSASSA-PKCS1-v1_5' },
-      key,
-      encoder.encode(token)
-    );
+    let signature;
+    try {
+      signature = await webcrypto.subtle.sign(
+        { name: 'RSASSA-PKCS1-v1_5' },
+        key,
+        encoder.encode(token)
+      );
+      console.log('Signature generated successfully');
+    } catch (signError) {
+      console.error('Signature generation failed:', signError.message);
+      return res.status(500).json({ error: 'Failed to sign token' });
+    }
 
     const signedToken = `${token}.${base64UrlFromBytes(new Uint8Array(signature))}`;
+    console.log('Generated token for video:', videoUID);
+    console.log('Token length:', signedToken.length);
     // Only return the signed token and expiry, never the JWK or private key
     res.json({ token: signedToken, expires: expiresIn });
   } catch (err) {

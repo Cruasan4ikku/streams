@@ -10,7 +10,7 @@ export enum UserStatus {
 }
 
 export enum SubscriptionPlan {
-  FREE = 'FREE',
+  FREE = 'FREE',  // 20 mins
   BASIC = 'BASIC', // 1000 mins
   PRO = 'PRO',     // 10000 mins
 }
@@ -76,7 +76,7 @@ export interface TrackingEvent {
 // ------------------------------------------
 
 export const PLAN_LIMITS = {
-  [SubscriptionPlan.FREE]: 0,
+  [SubscriptionPlan.FREE]: 20,
   [SubscriptionPlan.BASIC]: 1000,
   [SubscriptionPlan.PRO]: 10000,
 };

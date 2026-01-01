@@ -18,7 +18,7 @@ import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContai
 import { generateAdminReport } from '../../services/geminiService';
 import { VideoPlayer } from '../ui/VideoPlayer';
 
-type StatPeriod = 'day' | 'week' | 'month' | 'prevMonth' | 'year';
+type StatPeriod = 'day' | 'week' | 'month';
 
 export const AdminDashboard: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'users' | 'videos' | 'stats'>('stats');
@@ -88,12 +88,6 @@ export const AdminDashboard: React.FC = () => {
         start.setDate(end.getDate() - 7);
     } else if (period === 'month') {
         start.setDate(end.getDate() - 30);
-    } else if (period === 'prevMonth') {
-        start.setMonth(start.getMonth() - 1);
-        start.setDate(1);
-        end.setDate(0);
-    } else if (period === 'year') {
-        start.setFullYear(end.getFullYear() - 1);
     }
     return { 
         start: start.toISOString().split('T')[0], 
@@ -111,11 +105,6 @@ export const AdminDashboard: React.FC = () => {
         start.setDate(end.getDate() - 7);
     } else if (selectedPeriod === 'month') {
         start.setDate(end.getDate() - 30); 
-    } else if (selectedPeriod === 'prevMonth') {
-        start.setMonth(start.getMonth() - 1);
-        start.setDate(1); 
-        end.setDate(0); 
-    } else if (selectedPeriod === 'year') {
         start.setFullYear(end.getFullYear() - 1);
     }
 
@@ -134,10 +123,35 @@ export const AdminDashboard: React.FC = () => {
       ApiService.getAllUsers().then(setAllUsers).catch(console.error);
   }, []);
 
-  // Fetch CF analytics when period changes
+  const [allVideos, setAllVideos] = useState<VideoType[]>([]);
+
+  // Fetch CF analytics when period changes or when allVideos is loaded
   useEffect(() => {
-    fetchCfAnalytics();
-  }, [cfPeriod]);
+    if (allVideos.length > 0) {
+      fetchCfAnalytics();
+    }
+  }, [cfPeriod, allVideos]);
+
+  // Fetch all videos from all pages at once for analytics
+  useEffect(() => {
+    const fetchAllVideos = async () => {
+      let all = [];
+      let page = 1;
+      let total = 0;
+      const perPage = 100;
+      do {
+        const res = await ApiService.getVideos(page, perPage);
+        if (res && Array.isArray(res.data)) {
+          all = all.concat(res.data);
+          total = res.total || 0;
+        }
+        page++;
+      } while (all.length < total && total > 0);
+      setAllVideos(all);
+      console.log('allVideos loaded:', all);
+    };
+    fetchAllVideos();
+  }, []);
 
   const refreshData = async () => {
     try {
@@ -170,19 +184,22 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const fetchCfAnalytics = async () => {
+  const fetchCfAnalytics = async (videosToUse?: VideoType[]) => {
     setIsLoadingCf(true);
     try {
       const { start, end } = getDateRange(cfPeriod);
       const data = await CloudflareService.getVideoAnalytics(start, end);
       setCfAnalytics(data);
 
+      // Use provided videos or fallback to allVideos
+      const videoList = videosToUse && videosToUse.length > 0 ? videosToUse : allVideos;
+
       // Map Cloudflare items to DailyStat entries for display, distributed across sites
       const mapped: DailyStat[] = [];
       (data || []).forEach((item: any) => {
         const uid = item?.dimensions?.uid ?? item?.videoId ?? item?.uid ?? 'unknown-uid';
         const totalMinutes = Number(item?.sum?.minutesViewed ?? item?.sum?.timeViewedMinutes ?? item?.minutes ?? 0);
-        const video = videos.find(v => v.cfUid === uid);
+        const video = videoList.find(v => v.cfUid === uid);
         if (video && video.allowedOrigins.length > 0) {
           const minutesPerSite = totalMinutes / video.allowedOrigins.length;
           video.allowedOrigins.forEach(origin => {
@@ -208,7 +225,7 @@ export const AdminDashboard: React.FC = () => {
     cfAnalytics.forEach(item => {
       const uid = item?.dimensions?.uid ?? item?.videoId ?? item?.uid;
       const minutes = Number(item?.sum?.minutesViewed ?? item?.sum?.timeViewedMinutes ?? item?.minutes ?? 0);
-      const video = videos.find(v => v.cfUid === uid);
+      const video = allVideos.find(v => v.cfUid === uid);
       if (video && video.allowedOrigins.length > 0) {
         const minutesPerSite = minutes / video.allowedOrigins.length;
         video.allowedOrigins.forEach(origin => {
@@ -217,7 +234,7 @@ export const AdminDashboard: React.FC = () => {
       }
     });
     return Object.entries(siteMap).map(([site, minutes]) => ({ site, minutes })).sort((a, b) => b.minutes - a.minutes);
-  }, [cfAnalytics, videos]);
+  }, [cfAnalytics, allVideos]);
 
   // Compute totals from distributed Cloudflare analytics
   const totalCfMinutes = useMemo(() => {
@@ -441,36 +458,35 @@ formData.append('file', uploadFile);
     return Object.values(grouped).sort((a, b) => a.date.localeCompare(b.date));
   }, [stats, uniqueSites, dateRange]);
 
-    const paginatedStats = useMemo(() => {
-      const combined = [...stats, ...cfAsStats].sort((a,b) => b.date.localeCompare(a.date));
-      const start = (statsPage - 1) * STATS_PER_PAGE;
-      return combined.slice(start, start + STATS_PER_PAGE);
-    }, [stats, cfAsStats, statsPage]);
-  const totalStatsPages = Math.ceil(stats.length / STATS_PER_PAGE);
 
-  // Top Content Calculation
+    // Show analytics for all pages (not paginated)
+    const allStats = useMemo(() => {
+      return [...stats, ...cfAsStats].sort((a,b) => b.date.localeCompare(a.date));
+    }, [stats, cfAsStats]);
+
+  // Top Content Calculation (use all videos, not just current page)
   const topContent = useMemo(() => {
-        const vidStats = new Map<string, number>();
-        const combined = [...stats, ...cfAsStats];
-        combined.forEach(s => {
-          if (s.videoId) vidStats.set(s.videoId, (vidStats.get(s.videoId) || 0) + s.minutes);
-        });
-      
-      // Need all videos to get titles (simplified: use paginated list or fetched list)
-      // In a real app with 10k videos, this needs a backend endpoint. 
-      // Falling back to displaying ID if not in current view
-      return Array.from(vidStats.entries())
-        .map(([vid, mins]) => {
-            const vObj = videos.find(v => v.id === vid);
-            return {
-                id: vid,
-                title: vObj?.title || vid,
-                minutes: mins
-            };
-        })
-        .sort((a, b) => b.minutes - a.minutes)
-        .slice(0, 5);
-  }, [stats, videos]);
+    const vidStats = new Map<string, number>();
+    const combined = [...stats, ...cfAsStats];
+    combined.forEach(s => {
+      if (s.videoId) vidStats.set(s.videoId, (vidStats.get(s.videoId) || 0) + s.minutes);
+    });
+
+    // Use all videos from all pages (fetched once in useEffect)
+    const allVideoList = Array.isArray(allVideos) && allVideos.length > 0 ? allVideos : [];
+
+    return Array.from(vidStats.entries())
+      .map(([vid, mins]) => {
+        const vObj = allVideoList.find(v => v.id === vid);
+        return {
+          id: vid,
+          title: vObj?.title || vid,
+          minutes: mins
+        };
+      })
+      .sort((a, b) => b.minutes - a.minutes)
+      .slice(0, 5);
+  }, [stats, cfAsStats, allVideos]);
 
 
   const colors = ['#6366f1', '#ec4899', '#10b981', '#f59e0b', '#3b82f6', '#8b5cf6', '#06b6d4'];
@@ -763,7 +779,7 @@ formData.append('file', uploadFile);
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
              <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
                 <h3 className="text-slate-500 text-sm font-medium">Total Clients</h3>
-                <p className="text-3xl font-bold text-slate-900 mt-2">{totalUsers}</p>
+                <p className="text-3xl font-bold text-slate-900 mt-2">{allUsers.length}</p>
              </div>
              <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
                 <h3 className="text-slate-500 text-sm font-medium">Video Library</h3>
@@ -796,11 +812,9 @@ formData.append('file', uploadFile);
                       <button onClick={() => setCfPeriod('day')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='day'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Day</button>
                       <button onClick={() => setCfPeriod('week')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='week'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Week</button>
                       <button onClick={() => setCfPeriod('month')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='month'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Month</button>
-                      <button onClick={() => setCfPeriod('prevMonth')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='prevMonth'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Prev</button>
-                      <button onClick={() => setCfPeriod('year')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='year'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Year</button>
                     </div>
                     <button 
-                      onClick={fetchCfAnalytics} 
+                      onClick={() => fetchCfAnalytics(allVideos)} 
                       disabled={isLoadingCf}
                       className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-50 text-sm"
                     >
@@ -835,11 +849,7 @@ formData.append('file', uploadFile);
                 <div className="mt-8 border-t border-slate-100 pt-6">
                     <div className="flex justify-between items-center mb-4">
                       <h4 className="text-sm font-bold text-slate-800 flex items-center gap-2"><List size={16}/> Detailed Log</h4>
-                      <div className="flex gap-2">
-                        <button disabled={statsPage === 1} onClick={() => setStatsPage(p => p - 1)} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30"><ChevronLeft size={16} /></button>
-                        <span className="text-xs text-slate-500 self-center">Page {statsPage} of {totalStatsPages || 1}</span>
-                        <button disabled={statsPage >= totalStatsPages} onClick={() => setStatsPage(p => p + 1)} className="p-1 rounded hover:bg-slate-100 disabled:opacity-30"><ChevronRight size={16} /></button>
-                      </div>
+                      {/* Pagination removed: analytics now show all pages */}
                     </div>
                     <div className="overflow-x-auto">
                       <table className="min-w-full text-xs text-left text-slate-600">
@@ -852,10 +862,12 @@ formData.append('file', uploadFile);
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {(() => {
-                            // Group paginatedStats by videoId + clientId
+                            // Group allStats by videoId + clientId (all pages)
                             const grouped: { [key: string]: { videoId: string, client: any, minutes: number } } = {};
-                            paginatedStats.forEach(s => {
-                              const video = videos.find(v => v.id === s.videoId);
+                            allStats.forEach(s => {
+                              // Always use allVideos for analytics if available, fallback to videos only if allVideos is empty
+                              const videoList = Array.isArray(allVideos) && allVideos.length > 0 ? allVideos : videos;
+                              const video = videoList.find(v => v.id === s.videoId);
                               if (!video) return;
                               const clients = allUsers.filter(u => video.allowedUserIds?.includes(u.id));
                               clients.forEach(client => {
@@ -893,22 +905,22 @@ formData.append('file', uploadFile);
                       <Trophy size={18} className="text-amber-500" /> Top Content
                   </h3>
                   <div className="space-y-4">
-                      {topContent.length > 0 ? topContent.map((vid, idx) => (
+                        {topContent.length > 0 ? topContent.map((vid, idx) => (
                           <div key={idx} className="flex items-center gap-3 pb-3 border-b border-slate-50 last:border-0 last:pb-0">
-                               <div className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center text-xs font-bold text-slate-500 flex-shrink-0">
-                                   {idx + 1}
-                               </div>
-                               <div className="flex-1 min-w-0">
-                                   <div className="text-sm font-medium text-slate-900 truncate">{vid.title}</div>
-                                   <div className="text-xs text-slate-400 font-mono">{vid.id}</div>
-                               </div>
-                               <div className="text-sm font-bold text-indigo-600">
-                                   {formatMinutes(vid.minutes)}
-                               </div>
+                             <div className="w-6 h-6 rounded-full bg-slate-100 flex items-center justify-center text-xs font-bold text-slate-500 flex-shrink-0">
+                               {idx + 1}
+                             </div>
+                             <div className="flex-1 min-w-0">
+                               <div className="text-sm font-medium text-slate-900 truncate">{vid.title}</div>
+                               <div className="text-xs text-slate-400 font-mono mt-0.5">{vid.id}</div>
+                             </div>
+                             <div className="text-sm font-bold text-indigo-600">
+                               {formatMinutes(vid.minutes)}
+                             </div>
                           </div>
-                      )) : (
+                        )) : (
                           <div className="text-sm text-slate-400 text-center py-4">No data available</div>
-                      )}
+                        )}
                   </div>
               </div>
           </div>
@@ -1181,9 +1193,7 @@ formData.append('file', uploadFile);
                             <div>
                                 <h4 className="font-semibold text-slate-900">{video.title}</h4>
                                 <div className="flex items-center gap-2 mt-1">
-                                    <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 flex items-center gap-1">
-                                        <Lock size={10} /> Restricted
-                                    </span>
+                                    {/* Removed Restricted label/box for more space */}
                                     <span className="text-xs text-slate-400 font-mono">{video.cfUid}</span>
                                 </div>
                                 <div className="mt-1 text-xs text-slate-500">

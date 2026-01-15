@@ -26,7 +26,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
             // Derive name from email
             const derivedName = email.split('@')[0];
             const role = wantsAdmin ? UserRole.ADMIN : UserRole.USER;
-            const newUser = await ApiService.register(derivedName, email, role);
+            const newUser = await ApiService.register(derivedName, email, password, role);
             onLogin(newUser);
         } else {
             const user = await ApiService.login(email, password);
@@ -108,22 +108,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
                 <input type="password" value={password} onChange={e => setPassword(e.target.value)} className="w-full p-2 pl-10 border rounded-lg" required />
             </div>
           </div>
-
-          {isRegister && (
-             <div className="flex items-center p-3 bg-slate-50 rounded-lg border border-slate-100">
-                <input 
-                    type="checkbox" 
-                    id="adminReg" 
-                    checked={wantsAdmin} 
-                    onChange={(e) => setWantsAdmin(e.target.checked)}
-                    className="h-4 w-4 text-indigo-600 focus:ring-indigo-500 border-slate-300 rounded"
-                />
-                <label htmlFor="adminReg" className="ml-2 block text-sm text-slate-700 flex items-center gap-2 cursor-pointer select-none">
-                    <ShieldCheck size={16} className="text-slate-400" />
-                    Register as Administrator
-                </label>
-             </div>
-          )}
 
           <Button type="submit" className="w-full" loading={isLoading}>
              {isRegister ? (wantsAdmin ? 'Register Admin Account' : 'Register Customer Account') : 'Sign In'}

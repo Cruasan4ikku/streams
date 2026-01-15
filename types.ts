@@ -45,6 +45,8 @@ export interface Video {
   thumbnailUrl?: string;
   playbackUrl?: string; // The public or signed URL
   localUrl?: string; // For locally uploaded files in the mock environment
+  isOriginal: boolean; // True if this is the original video
+  originalId?: string; // If this is a copy, the id of the original video
 }
 
 export interface DailyStat {

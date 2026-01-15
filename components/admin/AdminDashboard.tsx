@@ -10,7 +10,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { AllowedOriginsPaginated } from './AllowedOriginsPaginated.tsx';
 import { Users, Video, Trash2, Ban, RefreshCcw, Upload, Activity, Sparkles, ExternalLink, Search, ChevronLeft, ChevronRight, CheckCircle, Code, Check, Copy, Edit2, FileVideo, Filter, Globe, Clock, Trophy, Lock, Info, X, Calendar, CreditCard, Shield, List } from 'lucide-react';
 import { Button } from '../ui/Button';
-import { ApiService } from '../../services/api'; // Switched to ApiService
+import { ApiService } from '../../services/api';
 import { TrackingService } from '../../services/trackingService';
 import { CloudflareService } from '../../services/cloudflareService';
 import { User as UserType, Video as VideoType, UserStatus, DailyStat, SubscriptionPlan } from '../../types';
@@ -81,13 +81,30 @@ export const AdminDashboard: React.FC = () => {
   // Full User List for Dropdowns (Fetched once)
   const [allUsers, setAllUsers] = useState<UserType[]>([]);
 
+  // All Videos (Fetched once for analytics)
+  const [allVideos, setAllVideos] = useState<VideoType[]>([]);
+
+  // Originals Directory: filter all originals
+  const originalVideos = useMemo(() => {
+    return allVideos.filter(v => v.isOriginal);
+  }, [allVideos]);
+
+  // Helper to get original video title by id
+  const getOriginalTitle = (originalId?: string) => {
+    if (!originalId) return '-';
+    const orig = allVideos.find(v => v.id === originalId);
+    return orig ? orig.title : originalId;
+  };
+
   const getDateRange = (period: StatPeriod) => {
     const end = new Date();
     const start = new Date();
-    if (period === 'week') {
+    if (selectedPeriod === 'day') {
+    } else if (selectedPeriod === 'week') {
         start.setDate(end.getDate() - 7);
-    } else if (period === 'month') {
-        start.setDate(end.getDate() - 30);
+    } else if (selectedPeriod === 'month') {
+        start.setDate(end.getDate() - 30); 
+        start.setFullYear(end.getFullYear() - 1);
     }
     return { 
         start: start.toISOString().split('T')[0], 
@@ -122,8 +139,6 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => {
       ApiService.getAllUsers().then(setAllUsers).catch(console.error);
   }, []);
-
-  const [allVideos, setAllVideos] = useState<VideoType[]>([]);
 
   // Fetch CF analytics when period changes or when allVideos is loaded
   useEffect(() => {
@@ -291,7 +306,7 @@ export const AdminDashboard: React.FC = () => {
     }
   }
 
-  // -- Edit Video Logic --
+  // Edit Video Logic
   const handleEditVideo = (video: VideoType) => {
     setEditingVideo(video);
     setEditTitle(video.title);
@@ -309,7 +324,6 @@ export const AdminDashboard: React.FC = () => {
     refreshData();
     alert("Video metadata updated successfully.");
   };
-  // --------------------
 
   // Handler to show Integration Code Modal
   const handleShowIntegration = async (video: VideoType) => {
@@ -803,15 +817,17 @@ formData.append('file', uploadFile);
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="text-xs text-slate-500">CloudFlare Delivered (Selected Period)</div>
-                      <div className="text-2xl font-bold text-indigo-600">{Number(totalCfMinutes).toFixed(2)} mins</div>
+                      <div className="text-2xl font-bold text-indigo-600">
+                        {isLoadingStats ? '...' : stats.filter(s => s.date >= dateRange.start && s.date <= dateRange.end).reduce((acc, s) => acc + s.minutes, 0).toLocaleString()} <span className="text-sm font-normal text-slate-400">mins</span>
+                      </div>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2">
                     <div className="flex bg-slate-100 p-1 rounded-lg">
-                      <button onClick={() => setCfPeriod('day')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='day'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Day</button>
-                      <button onClick={() => setCfPeriod('week')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='week'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Week</button>
-                      <button onClick={() => setCfPeriod('month')} className={`px-2 py-1 text-xs rounded ${cfPeriod==='month'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Month</button>
+                      <button onClick={() => { setCfPeriod('day'); setSelectedPeriod('day'); }} className={`px-2 py-1 text-xs rounded ${cfPeriod==='day'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Day</button>
+                      <button onClick={() => { setCfPeriod('week'); setSelectedPeriod('week'); }} className={`px-2 py-1 text-xs rounded ${cfPeriod==='week'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Week</button>
+                      <button onClick={() => { setCfPeriod('month'); setSelectedPeriod('month'); }} className={`px-2 py-1 text-xs rounded ${cfPeriod==='month'?'bg-indigo-600 text-white':'text-slate-500 hover:text-slate-900'}`}>Month</button>
                     </div>
                     <button 
                       onClick={() => fetchCfAnalytics(allVideos)} 
@@ -1107,6 +1123,23 @@ formData.append('file', uploadFile);
       {/* Videos Tab */}
       {activeTab === 'videos' && (
         <div className="space-y-6">
+          {/* Originals Directory */}
+          <div className="bg-white p-4 rounded-xl shadow-sm border border-indigo-100">
+            <h3 className="text-base font-semibold text-indigo-700 mb-2 flex items-center gap-2">
+              <FileVideo size={18} /> Originals Directory
+            </h3>
+            <div className="flex flex-wrap gap-2">
+              {originalVideos.length === 0 ? (
+                <span className="text-xs text-slate-400">No originals found.</span>
+              ) : (
+                originalVideos.map(orig => (
+                  <span key={orig.id} className="px-3 py-1 rounded bg-indigo-50 text-indigo-700 text-xs font-mono border border-indigo-100">
+                    {orig.title} <span className="text-slate-400">({orig.id})</span>
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
             <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200">
                 <h3 className="text-lg font-semibold text-slate-900 mb-4 flex items-center gap-2">
                     <Upload size={20} /> Upload to Cloudflare Stream
@@ -1184,47 +1217,58 @@ formData.append('file', uploadFile);
             </div>
 
             <div className="grid gap-4">
-                {videos.map(video => (
-                    <div key={video.id} className="bg-white p-4 rounded-lg shadow-sm border border-slate-200 flex flex-col md:flex-row justify-between items-start md:items-center">
-                        <div className="flex gap-4">
-                            <div className="w-32 h-20 bg-slate-100 rounded overflow-hidden flex-shrink-0">
-                                <img src={video.thumbnailUrl} alt="" className="w-full h-full object-cover" />
-                            </div>
-                            <div>
-                                <h4 className="font-semibold text-slate-900">{video.title}</h4>
-                                <div className="flex items-center gap-2 mt-1">
-                                    {/* Removed Restricted label/box for more space */}
-                                    <span className="text-xs text-slate-400 font-mono">{video.cfUid}</span>
-                                </div>
-                                <div className="mt-1 text-xs text-slate-500">
-                                   <strong>Allowed Origins:</strong>
-                                   <AllowedOriginsPaginated videoId={video.cfUid || video.id} />
-                                </div>
-                            </div>
-                        </div>
-                        <div className="mt-4 md:mt-0 flex items-center gap-4">
-                            <div className="text-right mr-4">
-                                <span className="block text-xs text-slate-400">Total Streamed</span>
-                                <span className="font-medium text-slate-700">
-                                    {isLoadingStats ? (
-                                        <span className="animate-pulse text-slate-400">...</span>
-                                    ) : (
-                                        `${stats.filter(s => s.videoId === video.id).reduce((acc, s) => acc + s.minutes, 0).toFixed(1)} mins`
-                                    )}
-                                </span>
-                            </div>
-                            <Button variant="outline" size="sm" className="mr-2 text-blue-600 border-blue-200 hover:bg-blue-50" onClick={() => handleEditVideo(video)}>
-                                <Edit2 size={16} />
-                            </Button>
-                            <Button variant="outline" size="sm" className="mr-2 text-indigo-600 border-indigo-200 hover:bg-indigo-50" onClick={() => handleShowIntegration(video)}>
-                                <Code size={16} />
-                            </Button>
-                            <Button variant="danger" size="sm" onClick={() => handleDeleteVideo(video.id)}>
-                                <Trash2 size={16} />
-                            </Button>
-                        </div>
+              {videos.map(video => (
+                <div key={video.id} className="bg-white p-4 rounded-lg shadow-sm border border-slate-200 flex flex-col md:flex-row justify-between items-start md:items-center">
+                  <div className="flex gap-4">
+                    <div className="w-32 h-20 bg-slate-100 rounded overflow-hidden flex-shrink-0">
+                      <img src={video.thumbnailUrl} alt="" className="w-full h-full object-cover" />
                     </div>
-                ))}
+                    <div>
+                      <h4 className="font-semibold text-slate-900 flex items-center gap-2">
+                        {video.title}
+                        {video.isOriginal ? (
+                        <span className="ml-2 px-2 py-0.5 rounded bg-green-50 text-green-700 text-xs border border-green-100">Original</span>
+                        ) : (
+                        <span className="ml-2 px-2 py-0.5 rounded bg-blue-50 text-blue-700 text-xs border border-blue-100">Copy</span>
+                        )}
+                      </h4>
+                      {!video.isOriginal && video.originalId && (
+                        <div className="text-xs text-slate-500 mt-1">
+                        <span>Copy of: <span className="font-mono text-indigo-700">{getOriginalTitle(video.originalId)}</span></span>
+                        </div>
+                      )}
+                      <div className="flex items-center gap-2 mt-1">
+                        <span className="text-xs text-slate-400 font-mono">{video.cfUid}</span>
+                      </div>
+                      <div className="mt-1 text-xs text-slate-500">
+                         <strong>Allowed Origins:</strong>
+                         <AllowedOriginsPaginated videoId={video.cfUid || video.id} />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-4 md:mt-0 flex items-center gap-4">
+                    <div className="text-right mr-4">
+                      <span className="block text-xs text-slate-400">Total Streamed</span>
+                      <span className="font-medium text-slate-700">
+                        {isLoadingStats ? (
+                          <span className="animate-pulse text-slate-400">...</span>
+                        ) : (
+                          `${stats.filter(s => s.videoId === video.id).reduce((acc, s) => acc + s.minutes, 0).toFixed(1)} mins`
+                        )}
+                      </span>
+                    </div>
+                    <Button variant="outline" size="sm" className="mr-2 text-blue-600 border-blue-200 hover:bg-blue-50" onClick={() => handleEditVideo(video)}>
+                      <Edit2 size={16} />
+                    </Button>
+                    <Button variant="outline" size="sm" className="mr-2 text-indigo-600 border-indigo-200 hover:bg-indigo-50" onClick={() => handleShowIntegration(video)}>
+                      <Code size={16} />
+                    </Button>
+                    <Button variant="danger" size="sm" onClick={() => handleDeleteVideo(video.id)}>
+                      <Trash2 size={16} />
+                    </Button>
+                  </div>
+                </div>
+              ))}
             </div>
         </div>
       )}

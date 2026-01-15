@@ -1,3 +1,45 @@
+const JWK_B64 = process.env.JWK_B64 || ""; 
+const KEY_ID = process.env.KEY_ID || "";
+const { webcrypto } = require('crypto');
+
+function base64UrlFromBytes(bytes) {
+  return Buffer.from(bytes)
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
+function base64UrlFromString(str) {
+  return base64UrlFromBytes(Buffer.from(str, 'utf8'));
+}
+function decodeB64ToUtf8(b64) {
+  return Buffer.from(b64, 'base64').toString('utf8');
+}
+
+async function signVideoJWT(videoId, expiresInSec = 3600) {
+  if (!JWK_B64 || !KEY_ID) throw new Error('Missing JWK_B64 or KEY_ID');
+  const now = Math.floor(Date.now() / 1000);
+  const exp = now + expiresInSec;
+  const header = { alg: 'RS256', kid: KEY_ID };
+  const payload = { sub: videoId, kid: KEY_ID, nbf: now, exp };
+  const unsigned = `${base64UrlFromString(JSON.stringify(header))}.${base64UrlFromString(JSON.stringify(payload))}`;
+  const jwkJson = decodeB64ToUtf8(JWK_B64);
+  const jwk = JSON.parse(jwkJson);
+  const key = await webcrypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await webcrypto.subtle.sign(
+    { name: 'RSASSA-PKCS1-v1_5' },
+    key,
+    Buffer.from(unsigned)
+  );
+  return `${unsigned}.${base64UrlFromBytes(new Uint8Array(sig))}`;
+}
+
 const fs = require("fs");
 const { pipeline } = require("stream/promises");
 require("dotenv").config();
@@ -18,8 +60,7 @@ async function main() {
 
   const CF_API_TOKEN = process.env.CF_API_TOKEN;
   const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID;
-  // Prefer env VIDEO_UID, fallback to hardcoded if present
-  let VIDEO_UID = process.env.VIDEO_UID || "494835a5c8dc2c13f5a82e27ce198d7c";
+  let VIDEO_UID = process.env.VIDEO_UID || "";
   console.log('Raw VIDEO_UID:', JSON.stringify(VIDEO_UID));
   VIDEO_UID = VIDEO_UID.trim().replace(/^['"`]+|['"`;]+$/g, '');
   console.log('Sanitized VIDEO_UID:', JSON.stringify(VIDEO_UID));
@@ -76,33 +117,26 @@ async function main() {
     throw new Error("No token returned");
   }
 
-  const url = `https://customer-ponh772jlaezhbud.cloudflarestream.com/${token}/thumbnails/thumbnail.jpg`;
-  const res = await fetch(url);
+
+  // Use the correct customer domain for your account
+  const customerDomain = "customer-ponh772jlaezhbud.cloudflarestream.com";
+  const thumbnailUrl = `https://${customerDomain}/${token}/thumbnails/thumbnail.jpg`;
+  const res = await fetch(thumbnailUrl);
 
   await pipeline(res.body, fs.createWriteStream("thumbnail.jpg"));
   console.log("Thumbnail saved");
 
-  const videoUrl = `https://customer-ponh772jlaezhbud.cloudflarestream.com/${token}/manifest/video.mp4`;
+  const videoUrl = `https://${customerDomain}/${token}/manifest/video.mp4`;
   const videoRes = await fetch(videoUrl);
 
   if (!videoRes.ok) {
     throw new Error(`Failed to download video: ${videoRes.status}`);
-    // The following lines are unreachable after throw, so moved before throw if needed
-    // console.log("Video URL:", videoUrl);
-    // console.log("Attempting to download video from URL:", videoUrl);
   }
 
   await pipeline(videoRes.body, fs.createWriteStream("video.mp4"));
   console.log("Video saved to video.mp4");
 }
 
-main().catch(console.error);
-
-/**
- * Generate a Cloudflare Stream playback URL with JWT token
- * @param {string} videoId - The Cloudflare Stream video UID
- * @returns {Promise<string>} - The playback URL with JWT token
- */
 async function getSignedStreamUrl(videoId) {
   if (!CF_API_TOKEN || !CF_ACCOUNT_ID) throw new Error('Missing CF_API_TOKEN or CF_ACCOUNT_ID');
   const apiUrl = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${videoId}/token`;
@@ -121,11 +155,9 @@ async function getSignedStreamUrl(videoId) {
     thumbnailUrl: `https://customer-ponh772jlaezhbud.cloudflarestream.com/${token}/thumbnails/thumbnail.jpg`,
   };
 }
-const { webcrypto } = require('crypto');
 
-// Cloudflare Stream signed playback URL (HLS)
+const VIDEO_UID = "";
 
-// Example usage: get a signed HLS URL after fetching the token
 async function printSignedHLSUrl() {
 
   const CF_API_TOKEN = process.env.CF_API_TOKEN;
@@ -170,9 +202,6 @@ async function printSignedHLSUrl() {
 
 printSignedHLSUrl().catch(console.error);
 
-// Uncomment to test:
-// printSignedHLSUrl().catch(console.error);
-
 const EXPIRES_IN_S = parseInt(process.env.EXPIRES_IN_S || '3600', 10);
 const ALLOW_COUNTRIES = (process.env.ALLOW_COUNTRIES || 'GB')
   .split(',')
@@ -192,7 +221,6 @@ function base64UrlFromString(str) {
 }
 
 function decodeB64ToUtf8(b64) {
-  // standard base64 -> utf8 (Cloudflare returns standard base64 here)
   return Buffer.from(b64, 'base64').toString('utf8');
 }
 
@@ -204,15 +232,11 @@ async function streamSignedToken() {
 
   const expiresIn = Math.floor(Date.now() / 1000) + 3600;
 
-
-  // Manually construct JWT header and payload, then sign with JWK
-  // Use KEY_ID as a raw string, not JSON-encoded
   const header = { alg: 'RS256', kid: KEY_ID };
-  // Add missing claims and ensure numeric timestamps
   const payload = {
     sub: VIDEO_UID,
     kid: KEY_ID,
-    nbf: expiresIn - 7200, // Example: 2 hours before expiry
+    nbf: expiresIn - 7200, 
     exp: expiresIn,
   };
   const unsigned = `${base64UrlFromString(JSON.stringify(header))}.${base64UrlFromString(JSON.stringify(payload))}`;
@@ -237,24 +261,11 @@ async function streamSignedToken() {
   return `${unsigned}.${base64UrlFromBytes(new Uint8Array(sig))}`;
 }
 
-(async () => {
-  const token = await streamSignedToken();
-  console.log(token);
-})().catch((err) => {
-  console.error(err?.stack || String(err));
-  process.exit(1);
-});
-
-/**
- * Get Cloudflare Stream playback links for a given video UID (REST API)
- * @param {string} uid - The Cloudflare Stream video UID
- * @returns {Promise<object>} The playback links object
- */
 async function getStreamLink(uid) {
   if (!uid) throw new Error('Missing video uid');
   if (!CF_ACCOUNT_ID) throw new Error('Missing Cloudflare Account ID');
   if (!CF_API_TOKEN) throw new Error('Missing Cloudflare API Token');
-  const url = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${uid}`;
+  const url = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${uid}/copy`;
   try {
     const res = await fetch(url, {
       headers: {
@@ -262,7 +273,15 @@ async function getStreamLink(uid) {
         'Content-Type': 'application/json',
       },
     });
-    const data = await res.json();
+    const contentType = res.headers.get('content-type') || '';
+    let data;
+    if (contentType.includes('application/json')) {
+      data = await res.json();
+    } else {
+      const text = await res.text();
+      console.error('Non-JSON response received:', text);
+      throw new Error('Expected JSON but got: ' + text.slice(0, 200));
+    }
     if (!data.success) throw new Error(JSON.stringify(data.errors));
     const hls = data.result.playback?.hls;
     if (hls) {
@@ -298,9 +317,22 @@ const bcrypt = require('bcrypt');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// API: Get signed playback token for a video (JWK, not Cloudflare)
+app.get('/api/videos/:uid/signed-token', async (req, res) => {
+  const videoId = req.params.uid;
+  if (!videoId) return res.status(400).json({ error: 'Missing video id' });
+  try {
+    const token = await signVideoJWT(videoId);
+    // You can also return a playback URL if you have a custom player endpoint
+    res.json({ token });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // Get Cloudflare Stream playback links for a given UID
 app.get('/api/videos/:uid/playback', async (req, res) => {
-  // --- Origin check for signed URL generation ---
+  // Origin check for signed URL generation
   const requestOrigin = req.headers['origin'] || req.headers['referer'] || '';
   const videoId = req.params.uid;
   if (!videoId) return res.status(400).json({ error: 'Missing video id' });
@@ -308,7 +340,86 @@ app.get('/api/videos/:uid/playback', async (req, res) => {
     // Find video and allowed users
     const [videoRows] = await pool.query('SELECT * FROM videos WHERE id = ? OR cf_uid = ?', [videoId, videoId]);
     if (!videoRows.length) return res.status(404).json({ error: 'Video not found' });
-    const video = videoRows[0];
+    let video = videoRows[0];
+
+    // If this is an original, check if a copy exists for this user (by originalId and userId)
+    if (video.is_original === 1 || video.is_original === true) {
+      // Find a copy for this original and user
+      const [copyRows] = await pool.query('SELECT * FROM videos WHERE is_original = 0 AND original_id = ?', [video.id]);
+      let copy = copyRows && copyRows.length > 0 ? copyRows[0] : null;
+      if (!copy) {
+        console.log('Attempting copy for:', video.cf_uid);
+        // Check if video exists on Cloudflare first
+        const checkRes = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${video.cf_uid}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${CF_API_TOKEN}`,
+              'Content-Type': 'application/json'
+            }
+          }
+        );
+        let checkJson, checkRawText;
+        try {
+          checkRawText = await checkRes.text();
+          checkJson = JSON.parse(checkRawText);
+        } catch (e) {
+          console.error('Failed to parse Cloudflare video check response as JSON:', checkRawText);
+          return res.status(502).json({ error: 'Cloudflare video check did not return valid JSON', details: checkRawText });
+        }
+        if (!checkRes.ok || !checkJson.result) {
+          console.error('Cloudflare video not found or error:', checkJson.errors || checkJson);
+          return res.status(404).json({ error: 'Cloudflare video not found', details: checkJson.errors || checkJson });
+        }
+        console.log('Cloudflare video exists:', video.cf_uid);
+
+        // Now attempt to create a copy
+        const copyRes = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${video.cf_uid}/copy`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${CF_API_TOKEN}`,
+              'Content-Type': 'application/json'
+            }
+          }
+        );
+
+        let copyJson;
+        let rawText;
+        try {
+          rawText = await copyRes.text();
+          copyJson = JSON.parse(rawText);
+        } catch (e) {
+          console.error('Failed to parse Cloudflare copy API response as JSON:', rawText);
+          return res.status(502).json({ error: 'Cloudflare copy API did not return valid JSON', details: rawText });
+        }
+        console.log('Copy response:', copyJson);
+
+        if (!copyRes.ok || !copyJson.success) {
+          console.error('Cloudflare copy API error:', copyJson.errors || copyJson);
+          return res.status(502).json({ error: 'Cloudflare copy API error', details: copyJson.errors || copyJson });
+        }
+
+        const newCopyUid = copyJson.result.uid;
+        const newCopyId = crypto.randomUUID();
+
+        await pool.query(
+          'INSERT INTO videos (id, cf_uid, title, access_type, duration, status, is_original, original_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          [newCopyId, newCopyUid, video.title + ' (Copy)', video.access_type, video.duration, 'ready', 0, video.id]
+        );
+
+        copy = {
+          ...video,
+          id: newCopyId,
+          cf_uid: newCopyUid,
+          is_original: 0,
+          original_id: video.id
+        };
+        video = copy;
+      }
+    }
     // Get allowed user ids for this video
     const [permRows] = await pool.query('SELECT user_id FROM video_permissions WHERE video_id = ?', [video.id]);
     const allowedUserIds = permRows.map(r => r.user_id);
@@ -350,11 +461,11 @@ app.get('/api/videos/:uid/playback', async (req, res) => {
     }
     const { token } = await tokenResponse.json();
     const signedUrl = `https://${CF_STREAM_DOMAIN}/${video.cf_uid}/manifest/video.m3u8?token=${token}`;
-    res.json({ url: signedUrl });
+    res.json({ url: signedUrl, isCopy: video.is_original === 0, originalId: video.original_id || null });
   } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
+      res.status(500).json({ error: err.message });
+    }
+  });
 
 // Database Connection Configuration
 const pool = mysql.createPool({
@@ -530,6 +641,66 @@ try {
   Cloudflare = null;
 }
 
+if (Cloudflare) {
+  app.post('/api/cloudflare/copy-from-url', async (req, res) => {
+    try {
+      const { url } = req.body;
+      if (!url) return res.status(400).json({ error: 'Missing video URL' });
+      const client = new Cloudflare({
+        apiToken: CF_API_TOKEN,
+      });
+      const video = await client.stream.copy.create({
+        account_id: CF_ACCOUNT_ID,
+        url,
+      });
+      console.log('Cloudflare video copy created:', video.uid);
+      res.json({ uid: video.uid, result: video });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+}
+
+if (typeof Cloudflare !== 'undefined' && Cloudflare) {
+  app.post('/api/cloudflare/copy-from-url', async (req, res) => {
+    try {
+      const { url } = req.body;
+      if (!url) return res.status(400).json({ error: 'Missing video URL' });
+      const client = new Cloudflare({
+        apiToken: CF_API_TOKEN,
+      });
+      const video = await client.stream.copy.create({
+        account_id: CF_ACCOUNT_ID,
+        url,
+      });
+      console.log('Cloudflare video copy created:', video.uid);
+      res.json({ uid: video.uid, result: video });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+}
+
+if (typeof Cloudflare !== 'undefined' && Cloudflare) {
+  app.post('/api/cloudflare/copy-from-url', async (req, res) => {
+    try {
+      const { url } = req.body;
+      if (!url) return res.status(400).json({ error: 'Missing video URL' });
+      const client = new Cloudflare({
+        apiToken: CF_API_TOKEN,
+      });
+      const video = await client.stream.copy.create({
+        account_id: CF_ACCOUNT_ID,
+        url,
+      });
+      console.log('Cloudflare video copy created:', video.uid);
+      res.json({ uid: video.uid, result: video });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+}
+
 
 // Function to fetch CloudFlare analytics via GraphQL
 const getCloudflareAnalytics = async (startDate, endDate) => {
@@ -626,7 +797,7 @@ setInterval(syncCloudflareAnalyticsToMySQL, SYNC_INTERVAL_MINUTES * 60 * 1000);
 // Optionally, run once on startup
 syncCloudflareAnalyticsToMySQL();
 
-const client = Cloudflare
+const cfClient = Cloudflare
   ? new Cloudflare({ apiToken: CF_API_TOKEN })
   : null;
 
@@ -636,7 +807,7 @@ const client = Cloudflare
  * @returns {Promise<object>} The embed info object
  */
 async function getStreamEmbed(uid) {
-  if (!client) throw new Error('Cloudflare SDK not installed');
+  if (!cfClient) throw new Error('Cloudflare SDK not installed');
   if (!uid) throw new Error('Missing video uid');
   if (!CF_ACCOUNT_ID) throw new Error('Missing Cloudflare Account ID');
   try {
@@ -789,7 +960,7 @@ const signStreamUrl = async (videoId, allowedReferrers = []) => {
   return `https://${CF_STREAM_DOMAIN}/${videoId}/manifest/video.m3u8?token=${token}`;
 };
 
-// --- ROUTES ---
+// ROUTES
 
 // Root route to verify server is running
 app.get('/', (req, res) => {
@@ -1032,31 +1203,63 @@ app.get('/api/videos', async (req, res) => {
         const [allUsers] = await pool.query('SELECT id, website_url FROM users');
         const userMap = new Map(allUsers.map(u => [u.id, u.website_url]));
 
-        const mappedVideos = await Promise.all(rows.map(async v => {
-             const allowedUserIds = v.allowed_users ? v.allowed_users.split(',') : [];
-             const allowedOrigins = allowedUserIds.map(uid => userMap.get(uid)).filter(url => !!url);
-             
-             // Fetch actual thumbnail from CloudFlare
-             let thumbnailUrl = v.thumbnail_url;
-             try {
-                 const streamInfo = await getStreamLink(v.cf_uid);
-                 if (streamInfo.poster) {
-                     thumbnailUrl = streamInfo.poster;
-                 }
-             } catch (error) {
-                 console.warn(`Failed to fetch thumbnail for video ${v.cf_uid}:`, error.message);
-                 // Fall back to default if API call fails
-                 thumbnailUrl = thumbnailUrl || `https://customer-${process.env.CF_ACCOUNT_ID || 'demo'}.cloudflarestream.com/${v.cf_uid}/thumbnails/thumbnail.jpg`;
-             }
-             
-             return {
-                 id: v.id, cfUid: v.cf_uid, title: v.title, filename: 'video.mp4', accessType: v.access_type,
-                 allowedUserIds, allowedOrigins, uploadDate: v.upload_date, duration: v.duration, status: v.status,
-                 thumbnailUrl,
-                 playbackUrl: `https://${CF_STREAM_DOMAIN}/${v.cf_uid}/manifest/video.m3u8`
-             };
-        }));
-        res.json({ data: mappedVideos, total: countResult[0].total });
+        // Use the correct domain for playback URLs
+        const streamDomain = process.env.CF_STREAM_DOMAIN || 'customer-xyz.cloudflarestream.com';
+
+        const mappedVideos = [];
+        for (const v of rows) {
+          const allowedUserIds = v.allowed_users ? v.allowed_users.split(',') : [];
+          const allowedOrigins = allowedUserIds.map(uid => userMap.get(uid)).filter(url => !!url);
+          // Fetch actual thumbnail from CloudFlare (optional, can keep for now)
+          let thumbnailUrl = v.thumbnail_url;
+          let streamInfo = null;
+          try {
+            streamInfo = await getStreamLink(v.cf_uid);
+            if (streamInfo && streamInfo.poster) {
+              thumbnailUrl = streamInfo.poster;
+            }
+          } catch (error) {
+            // If 404 or not found, skip this video
+            if (error.message && error.message.includes('404')) {
+              console.warn(`Skipping video ${v.cf_uid}: not found on Cloudflare.`);
+              continue;
+            } else {
+              console.warn(`Failed to fetch thumbnail for video ${v.cf_uid}:`, error.message);
+              thumbnailUrl = thumbnailUrl || `https://customer-${process.env.CF_ACCOUNT_ID || 'demo'}.cloudflarestream.com/${v.cf_uid}/thumbnails/thumbnail.jpg`;
+            }
+          }
+          // Generate signed JWT for this video UID (not id)
+          let signedToken = null;
+          let playbackUrl = null;
+          try {
+            if (JWK_B64 && KEY_ID) {
+              signedToken = await signVideoJWT(v.cf_uid);
+              playbackUrl = `https://${streamDomain}/${v.cf_uid}/manifest/video.m3u8?token=${signedToken}`;
+            } else {
+              console.warn(`JWT signing keys missing, skipping token for video UID ${v.cf_uid}`);
+            }
+          } catch (e) {
+            console.warn(`Failed to sign JWT for video UID ${v.cf_uid}:`, e.message);
+          }
+          mappedVideos.push({
+            id: v.id,
+            cfUid: v.cf_uid,
+            title: v.title,
+            filename: 'video.mp4',
+            accessType: v.access_type,
+            allowedUserIds,
+            allowedOrigins,
+            uploadDate: v.upload_date,
+            duration: v.duration,
+            status: v.status,
+            thumbnailUrl,
+            playbackToken: signedToken,
+            playbackUrl,
+            isOriginal: v.is_original === 1 || v.is_original === true,
+            originalId: v.original_id || null
+          });
+        }
+        res.json({ data: mappedVideos, total: mappedVideos.length });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -1065,7 +1268,7 @@ app.get('/api/videos', async (req, res) => {
 // Create a video by providing a source URL; this will create the asset in Cloudflare Stream
 // and then insert a corresponding record in the `videos` table.
 app.post('/api/videos/from-url', async (req, res) => {
-    const { title, sourceUrl, accessType, allowedUserIds } = req.body;
+    const { title, sourceUrl, accessType, allowedUserIds, isOriginal = true, originalId = null } = req.body;
 
     if (!sourceUrl) {
         return res.status(400).json({ error: 'sourceUrl is required' });
@@ -1083,15 +1286,17 @@ app.post('/api/videos/from-url', async (req, res) => {
 
             // 2. Insert video record pointing at the new Cloudflare Stream UID
             await connection.query(
-                'INSERT INTO videos (id, cf_uid, title, access_type, duration, status) VALUES (?, ?, ?, ?, ?, ?)',
-                [
-                    id,
-                    cfResult.uid,
-                    title || 'Untitled Video',
-                    accessType || 'RESTRICTED',
-                    0,
-                    'processing', // will be ready once Cloudflare finishes encoding
-                ],
+              'INSERT INTO videos (id, cf_uid, title, access_type, duration, status, is_original, original_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+              [
+                id,
+                cfResult.uid,
+                title || 'Untitled Video',
+                accessType || 'RESTRICTED',
+                0,
+                'processing', // will be ready once Cloudflare finishes encoding
+                isOriginal ? 1 : 0,
+                originalId
+              ],
             );
 
             // 3. Optional: restrict access to specific users
@@ -1121,24 +1326,110 @@ app.post('/api/videos/from-url', async (req, res) => {
 });
 
 app.post('/api/videos', async (req, res) => {
-    const { title, cfUid, accessType, allowedUserIds, duration } = req.body;
-    const id = crypto.randomUUID();
-    const connection = await pool.getConnection();
-    try {
-        await connection.beginTransaction();
-        await connection.query('INSERT INTO videos (id, cf_uid, title, access_type, duration, status) VALUES (?, ?, ?, ?, ?, ?)', [id, cfUid, title, accessType || 'RESTRICTED', duration || 0, 'ready']);
-        if (allowedUserIds && allowedUserIds.length > 0) {
-            const values = allowedUserIds.map(uid => [id, uid]);
-            await connection.query('INSERT INTO video_permissions (video_id, user_id) VALUES ?', [values]);
-        }
-        await connection.commit();
-        res.json({ success: true, id });
-    } catch (err) {
-        await connection.rollback();
-        res.status(500).json({ error: err.message });
-    } finally {
-        connection.release();
+  const { title, cfUid, accessType, allowedUserIds, duration } = req.body;
+  const id = crypto.randomUUID();
+  const connection = await pool.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    await connection.query(
+      `INSERT INTO videos 
+       (id, cf_uid, title, access_type, duration, status, is_original, original_id)
+       VALUES (?, ?, ?, ?, ?, ?, 1, NULL)`,
+      [id, cfUid, title, accessType || 'RESTRICTED', duration || 0, 'processing']
+    );
+
+    if (allowedUserIds?.length) {
+      const values = allowedUserIds.map(uid => [id, uid]);
+      await connection.query(
+        'INSERT INTO video_permissions (video_id, user_id) VALUES ?',
+        [values]
+      );
     }
+
+    await connection.commit();
+    res.json({ success: true, videoId: id });
+  } catch (err) {
+    await connection.rollback();
+    res.status(500).json({ error: err.message });
+  } finally {
+    connection.release();
+  }
+});
+
+app.post('/api/cloudflare/webhook', async (req, res) => {
+  const { uid, status } = req.body;
+
+  if (status !== 'ready') return res.sendStatus(200);
+
+  const connection = await pool.getConnection();
+
+  try {
+    const [[original]] = await connection.query(
+      'SELECT * FROM videos WHERE cf_uid = ? AND is_original = 1',
+      [uid]
+    );
+
+    if (!original) return res.sendStatus(200);
+
+    // Create copy on Cloudflare
+    const copyRes = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/copy`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${CF_API_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          source_video_uid: uid,
+          meta: { originalId: original.id }
+        })
+      }
+    );
+
+    const copyJson = await copyRes.json();
+    if (!copyJson.success) {
+      console.error('❌ Cloudflare copy error:', copyJson);
+      throw new Error(copyJson.errors?.[0]?.message || 'Copy failed');
+    }
+
+    const copyUid = copyJson.result.uid;
+    const copyId = crypto.randomUUID();
+
+    await connection.beginTransaction();
+
+    await connection.query(
+      `INSERT INTO videos
+       (id, cf_uid, title, access_type, duration, status, is_original, original_id)
+       VALUES (?, ?, ?, ?, ?, 'ready', 0, ?)`,
+      [
+        copyId,
+        copyUid,
+        original.title + ' (Copy)',
+        original.access_type,
+        original.duration,
+        original.id
+      ]
+    );
+
+    // copy permissions
+    await connection.query(
+      `INSERT INTO video_permissions (video_id, user_id)
+       SELECT ?, user_id FROM video_permissions WHERE video_id = ?`,
+      [copyId, original.id]
+    );
+
+    await connection.commit();
+    res.sendStatus(200);
+  } catch (err) {
+    await connection.rollback();
+    console.error(err);
+    res.sendStatus(500);
+  } finally {
+    connection.release();
+  }
 });
 
 app.put('/api/videos/:id', async (req, res) => {
@@ -1436,7 +1727,6 @@ app.get('/api/cloudflare/signed-token/:videoUid', async (req, res) => {
       kid: keyID,
     };
 
-    // Use 'any' access rule to allow all clients (no domain locking)
     const accessRules = [{ type: 'any', action: 'allow' }];
     console.log('Access rules:', JSON.stringify(accessRules, null, 2));
 
@@ -1457,13 +1747,6 @@ app.get('/api/cloudflare/signed-token/:videoUid', async (req, res) => {
     }
 
     const token = `${base64UrlFromString(JSON.stringify(headers))}.${base64UrlFromString(JSON.stringify(data))}`;
-  // If you want to use jsonwebtoken for signing (recommended):
-  // const jwt = require('jsonwebtoken');
-  // const signedToken = jwt.sign(data, process.env.STREAM_PRIVATE_KEY || 'dummy', {
-  //   algorithm: 'RS256',
-  //   keyid: keyID,
-  //   header: { alg: 'RS256', kid: keyID }
-  // });
 
     // Decode JWK from base64url to JSON
     const jwkJson = Buffer.from(jwkB64, 'base64').toString('utf8');
@@ -1502,7 +1785,6 @@ app.get('/api/cloudflare/signed-token/:videoUid', async (req, res) => {
     const signedToken = `${token}.${base64UrlFromBytes(new Uint8Array(signature))}`;
     console.log('Generated token for video:', videoUID);
     console.log('Token length:', signedToken.length);
-    // Only return the signed token and expiry, never the JWK or private key
     res.json({ token: signedToken, expires: expiresIn });
   } catch (err) {
     console.error('Error generating signed token:', err);

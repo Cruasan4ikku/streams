@@ -44,7 +44,6 @@ async function signVideoJWT(videoId, expiresInSec = 3600) {
 
 const fs = require("fs");
 const { pipeline } = require("stream/promises");
-require("dotenv").config();
 
 let fetch;
 try {

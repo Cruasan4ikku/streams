@@ -1,3 +1,4 @@
+// Format decimal minutes as 'X min Y sec'
 function formatMinutes(mins: number) {
   const m = Math.floor(mins);
   const s = Math.round((mins - m) * 60);
@@ -15,7 +16,6 @@ import { TrackingService } from '../../services/trackingService';
 import { CloudflareService } from '../../services/cloudflareService';
 import { User as UserType, Video as VideoType, UserStatus, DailyStat, SubscriptionPlan } from '../../types';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
-import { generateAdminReport } from '../../services/geminiService';
 import { VideoPlayer } from '../ui/VideoPlayer';
 
 type StatPeriod = 'day' | 'week' | 'month';
@@ -170,7 +170,6 @@ export const AdminDashboard: React.FC = () => {
 
   const refreshData = async () => {
     try {
-    // 1) Paginated users (you can keep this if other parts need it)
       const userData = await ApiService.getUsersPaginated(userPage, USERS_PER_PAGE, {
       search: userSearch,
       status: userStatusFilter === 'ALL' ? undefined : userStatusFilter,
@@ -179,11 +178,9 @@ export const AdminDashboard: React.FC = () => {
       setUsers(userData.data);
       setTotalUsers(userData.total);
 
-    // 2) Full list for Clients + dropdowns
       const all = await ApiService.getAllUsers();
       setAllUsers(all);
 
-    // 3) Videos + stats (unchanged)
       const videoData = await ApiService.getVideos(videoPage, VIDEOS_PER_PAGE);
       setVideos(videoData.data);
       setTotalVideos(videoData.total);
@@ -306,7 +303,7 @@ export const AdminDashboard: React.FC = () => {
     }
   }
 
-  // Edit Video Logic
+  // -- Edit Video Logic --
   const handleEditVideo = (video: VideoType) => {
     setEditingVideo(video);
     setEditTitle(video.title);
@@ -409,13 +406,6 @@ formData.append('file', uploadFile);
     setIsUploading(false);
   }
 };
-
-  const handleGenerateReport = async () => {
-    setGeneratingReport(true);
-    const report = await generateAdminReport(stats, users);
-    setAiReport(report);
-    setGeneratingReport(false);
-  };
 
   const timeAgo = (dateString?: string) => {
     if (!dateString) return 'Never';

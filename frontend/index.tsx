@@ -1,5 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+// Update the path below to match the actual location of App.tsx
 import App from './App';
 
 const rootElement = document.getElementById('root');

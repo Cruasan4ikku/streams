@@ -1490,6 +1490,8 @@ app.get('/api/videos/:id/upload-url', async (req, res) => {
     }
 });
 
+
+
 app.get('/api/videos/:id/stream-url', async (req, res) => {
     const { partnerId } = req.query;
     if (!partnerId) return res.status(400).json({ error: 'partnerId required' });
@@ -1800,3 +1802,102 @@ app.get('/api/cloudflare/signed-token/:videoUid', async (req, res) => {
     res.status(500).json({ error: 'Failed to generate signed token' });
   }
 });
+
+function getRequestDomain(req) {
+    const origin = req.headers.origin;
+    const referer = req.headers.referer;
+
+    if (origin) {
+        return new URL(origin).hostname;
+    }
+
+    if (referer) {
+        return new URL(referer).hostname;
+    }
+
+    return null;
+}
+
+app.get('/api/video/:id', async (req, res) => {
+    const videoId = req.params.id;
+    
+
+    const domain = getRequestDomain(req);
+    // const domain = req.query.domain;
+    if (!domain) {
+        return res.status(403).send('Domain not detected');
+    }
+
+    try {
+        const connection = await pool.getConnection();
+
+        const [domains] = await connection.query(
+            `SELECT id FROM users WHERE domain = ?`,
+            [domain]
+        );
+
+        if (domains.length === 0) {
+            return res.status(403).send('Domain not allowed: ' + domain);
+        }
+
+        const domainId = domains[0].id;
+
+        const [videos] = await connection.query(
+            `
+            SELECT v.cf_uid
+            FROM videos v
+            JOIN video_permissions vp ON vp.video_id = v.id
+            WHERE v.id = ?
+              AND vp.user_id = ?
+            LIMIT 1
+            `,
+            [videoId, domainId]
+        );
+
+        if (videos.length === 0) {
+            return res.status(404).send(domainId);
+        }
+
+        const cloudflareUID = videos[0].cf_uid;
+
+        res.setHeader('Content-Type', 'text/html');
+        res.send(generatePlayerHtml(cloudflareUID));
+
+        connection.release();
+    } catch (err) {
+        console.error(err);
+        res.status(500).send('Internal server error');
+    }
+});
+
+function generatePlayerHtml(uid) {
+    return `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <title>Video Player</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            background: #000;
+            height: 100%;
+        }
+        iframe {
+            width: 100%;
+            height: 100%;
+            border: none;
+        }
+    </style>
+</head>
+<body>
+    <iframe
+        src="https://iframe.videodelivery.net/${uid}"
+        allow="accelerometer; gyroscope; autoplay; encrypted-media; picture-in-picture;"
+        allowfullscreen>
+    </iframe>
+</body>
+</html>
+`;
+}

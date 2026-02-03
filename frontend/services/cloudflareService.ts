@@ -1,4 +1,4 @@
-import { DailyStat } from "../types";
+import { DailyStat } from "../../types";
 
 // Environment variables
 const CF_ACCOUNT_ID = import.meta.env.REACT_APP_CF_ACCOUNT_ID;
@@ -38,6 +38,14 @@ export const CloudflareService = {
     });
   },
 
+  /**
+   * 2. Generate Signed URL for playback (FRONTEND SIMULATION)
+   * 
+   * NOTE: The REAL backend implementation is now available in `backend/server.js`.
+   * The backend code strictly enforces Domain Locking by verifying the request origin.
+   * 
+   * In this frontend simulation, we mimic that logic by generating a mock token URL.
+   */
   async getSignedPlaybackUrl(videoUid: string, allowedOrigins: string[] = []): Promise<string> {
     console.log(`[Frontend-Sim] Requesting Token for Video: ${videoUid}`);
     console.log(`[Frontend-Sim] Access Restrictions: ${allowedOrigins.length > 0 ? allowedOrigins.join(', ') : 'None'}`);
@@ -48,6 +56,7 @@ export const CloudflareService = {
         
     const mockToken = `mock-jwt-${originTag}-${Date.now()}`;
     
+    // Simulate network delay
     await new Promise(r => setTimeout(r, 100));
 
     return `https://${CF_STREAM_DOMAIN}/${videoUid}/manifest/video.m3u8?token=${mockToken}`;

@@ -3,6 +3,7 @@ import { AdminDashboard } from './components/admin/AdminDashboard';
 import { UserDashboard } from './components/user/UserDashboard';
 import { LoginPage } from './components/auth/LoginPage';
 import { User, UserRole } from './types';
+import { ApiService } from './services/api';
 import { LogOut, User as UserIcon } from 'lucide-react';
 
 const App: React.FC = () => {
@@ -12,8 +13,14 @@ const App: React.FC = () => {
     setCurrentUser(user);
   };
 
-  const handleLogout = () => {
-    setCurrentUser(null);
+  const handleLogout = async () => {
+    try {
+      await ApiService.logout();
+    } catch (error) {
+      console.error('Logout error:', error);
+    } finally {
+      setCurrentUser(null);
+    }
   };
 
   if (!currentUser) {

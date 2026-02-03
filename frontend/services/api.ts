@@ -201,7 +201,7 @@ export const ApiService = {
     const res = await fetchWithAuth(`${BASE_URL}/videos/direct-upload-url`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ name: title }),
     });
     return (await res.json()) as { uploadUrl: string; uid: string };
   },

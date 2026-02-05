@@ -981,112 +981,107 @@ app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', timestamp: new Date() });
 });
 
-app.post('/api/auth/login', async (req, res) => {
-  const { email, password, isSocial, name, provider } = req.body;
-  
-  try {
-    const [rows] = await pool.query('SELECT * FROM users WHERE email = ?', [email]);
-    
-    if (rows.length > 0) {
-      const user = rows[0];
-      if (user.status === 'BLOCKED') return res.status(403).json({ error: 'Account blocked' });
-      
-      // For non-social login, verify password
-      if (!isSocial) {
-        if (!password) {
-          return res.status(400).json({ error: 'Password is required' });
-        }
-        if (!user.password) {
-          return res.status(400).json({ error: 'This account was created with social login. Please use social login or reset your password.' });
-        }
-        const isValidPassword = await bcrypt.compare(password, user.password);
-        if (!isValidPassword) {
-          return res.status(401).json({ error: 'Invalid password' });
-        }
-      }
-      
-      await pool.query('UPDATE users SET last_active = NOW() WHERE id = ?', [user.id]);
-      user.usageMinutes = parseFloat(user.usage_minutes || 0);
-      user.websiteUrl = user.website_url;
-      user.billingCycleStart = user.created_at; 
-      
-      // Generate JWT token
-      const token = jwt.sign(
-        { userId: user.id, email: user.email, role: user.role },
-        process.env.JWT_SECRET || 'your-secret-key',
-        { expiresIn: '24h' }
-      );
-      
-      return res.json({ ...user, token });
-    } else {
-      // User doesn't exist
-      if (isSocial) {
-        // Create new user for social login
-        const id = crypto.randomUUID();
-        const newUser = { id, email, name, role: 'USER', status: 'ACTIVE', plan: 'FREE', provider: provider || 'GOOGLE', usage_minutes: 0 };
-        await pool.query('INSERT INTO users (id, email, name, role, status, plan, provider, usage_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [id, email, name, 'USER', 'ACTIVE', 'FREE', provider, 0]);
-        
-        // Generate JWT token for new user
-        const token = jwt.sign(
-          { userId: id, email, role: 'USER' },
-          process.env.JWT_SECRET || 'your-secret-key',
-          { expiresIn: '24h' }
-        );
-        
-        return res.json({ ...newUser, usageMinutes: 0, websiteUrl: '', billingCycleStart: new Date().toISOString(), token });
-      } else {
-        return res.status(404).json({ error: 'User not found' });
-      }
-    }
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
 app.post('/api/auth/logout', (req, res) => {
     // For stateless JWT, logout is handled client-side by removing the token
     res.json({ success: true, message: 'Logged out successfully' });
 });
 
-app.post('/api/auth/register', async (req, res) => {
-  const { name, email, password, role = 'USER' } = req.body;
-  
-  // Validation
-  if (!name || !email || !password) {
-    return res.status(400).json({ error: 'Name, email, and password are required' });
+app.post('/api/auth/login', async (req, res) => {
+  const token = req.headers.authorization?.split(' ')[1];
+
+  if (!token) {
+    return res.status(401).json({ error: 'No token' });
   }
-  if (password.length < 6) {
-    return res.status(400).json({ error: 'Password must be at least 6 characters long' });
-  }
-  
+
   try {
-    // Check if user already exists
-    const [existing] = await pool.query('SELECT id FROM users WHERE email = ?', [email]);
-    if (existing.length > 0) {
-      return res.status(400).json({ error: 'User already exists with this email' });
-    }
-    
-    // Hash the password
-    const hashedPassword = await bcrypt.hash(password, 10);
-    
-    // Create new user
-    const id = crypto.randomUUID();
-    await pool.query(
-      'INSERT INTO users (id, email, name, password, role, status, plan, provider, usage_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', 
-      [id, email, name, hashedPassword, role, 'ACTIVE', 'FREE', 'EMAIL', 0]
+    const decoded = await admin.auth().verifyIdToken(token);
+
+    const firebaseUid = decoded.uid;
+    const email = decoded.email;
+    const name = decoded.name || 'User';
+    const provider = decoded.firebase.sign_in_provider.toUpperCase();
+
+    const [rows] = await pool.query(
+      'SELECT * FROM users WHERE firebase_uid = ?',
+      [firebaseUid]
     );
-    
-    // Generate JWT token
-    const token = jwt.sign(
-      { userId: id, email, role },
-      process.env.JWT_SECRET || 'your-secret-key',
+
+    let user;
+
+    if (rows.length === 0) {
+      const id = crypto.randomUUID();
+
+      await pool.query(
+        `INSERT INTO users (id, firebase_uid, email, name, role, status, plan, provider)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, firebaseUid, email, name, 'USER', 'ACTIVE', 'FREE', provider]
+      );
+
+      user = { id, email, name, role: 'USER' };
+    } else {
+      user = rows[0];
+    }
+  
+    const jwtToken = jwt.sign(
+      { userId: user.id, email, role: user.role },
+      process.env.JWT_SECRET,
       { expiresIn: '24h' }
     );
-    
-    const user = { id, email, name, role, status: 'ACTIVE', plan: 'FREE', provider: 'EMAIL', usageMinutes: 0, websiteUrl: '', billingCycleStart: new Date().toISOString() };
-    res.json({ ...user, token });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+
+    res.json({ ...user, token: jwtToken });
+  } catch {
+    res.status(401).json({ error: 'Invalid Firebase token' });
+  }
+});
+
+
+app.post('/api/auth/register', async (req, res) => {
+    const token = req.headers.authorization?.split(' ')[1];
+    const { role } = req.body;
+
+  if (!token) {
+    return res.status(401).json({ error: 'No token' });
+  }
+
+  try {
+    const decoded = await admin.auth().verifyIdToken(token);
+
+    const firebaseUid = decoded.uid;
+    const email = decoded.email;
+    const name = decoded.name || 'User';
+    const provider = decoded.firebase.sign_in_provider.toUpperCase();
+
+    const [rows] = await pool.query(
+      'SELECT * FROM users WHERE firebase_uid = ?',
+      [firebaseUid]
+    );
+
+    let user;
+
+    if (rows.length === 0) {
+      const id = crypto.randomUUID();
+
+      await pool.query(
+        `INSERT INTO users (id, firebase_uid, email, name, role, status, plan, provider)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, firebaseUid, email, name, 'USER', 'ACTIVE', 'FREE', provider]
+      );
+
+      user = { id, email, name, role: 'USER' };
+    } else {
+      res.status(401).json({ error: 'User already exists with this Firebase UID' });
+      return;
+    }
+  
+    const jwtToken = jwt.sign(
+      { userId: user.id, email, role: user.role },
+      process.env.JWT_SECRET,
+      { expiresIn: '24h' }
+    );
+
+    res.json({ ...user, token: jwtToken });
+  } catch {
+    res.status(401).json({ error: 'Invalid Firebase token' });
   }
 });
 

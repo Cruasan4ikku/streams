@@ -44,11 +44,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
     setIsLoading(true);
     setError('');
     
-    const mockEmail = provider === 'GOOGLE' ? 'google_user@gmail.com' : 'fb_user@facebook.com';
-    const mockName = provider === 'GOOGLE' ? 'Google User' : 'Facebook User';
-
     try {
-        const user = await ApiService.login(mockEmail, undefined, true, mockName, provider);
+        const user = await ApiService.loginWithGoogle();
         onLogin(user);
     } catch (err) {
         console.error("Social Login Error:", err);
@@ -121,13 +118,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
                     <div className="relative flex justify-center text-xs uppercase"><span className="px-2 bg-white text-slate-400">Or continue with</span></div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3">
                     <button onClick={() => handleSocialLogin('GOOGLE')} disabled={isLoading} className="flex items-center justify-center gap-2 p-2 border rounded-lg hover:bg-slate-50 transition">
                         <span className="text-sm font-medium text-slate-600">Google</span>
                     </button>
-                    <button onClick={() => handleSocialLogin('FACEBOOK')} disabled={isLoading} className="flex items-center justify-center gap-2 p-2 border rounded-lg hover:bg-slate-50 transition">
-                        <span className="text-sm font-medium text-slate-600">Facebook</span>
-                    </button>
+                   
                 </div>
             </>
         )}

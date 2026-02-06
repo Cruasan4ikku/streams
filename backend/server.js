@@ -10,6 +10,29 @@ const bcrypt = require('bcrypt');
 const PORT = process.env.PORT || 3000;
 
 const app = express();
+
+app.post(
+  '/stripe/webhook',
+  bodyParser.raw({ type: 'application/json' }),
+  (req, res) => {
+    let event;
+
+    try {
+      event = stripe.webhooks.constructEvent(
+        req.body,
+        req.headers['stripe-signature'],
+        process.env.STRIPE_WEBHOOK_SECRET
+      );
+    } catch (err) {
+      console.error('Webhook signature error', err.message);
+      return res.status(400).send(`Webhook Error`);
+    }
+
+    handleStripeEvent(event);
+    res.json({ received: true });
+  }
+);
+
 app.use(express.json());
 
 const JWK_B64 = process.env.JWK_B64 || "";
@@ -1560,3 +1583,273 @@ function generatePlayerHtml(uid) {
 </html>
 `;
 }
+
+// STRIPE
+
+// BASE MIDDLEWARE
+export function auth(req, res, next) {
+  // приклад: req.user = { id, role }
+  if (!req.user) {
+    return res.status(401).json({ message: 'Unauthorized' });
+  }
+  next();
+}
+
+export function requireRole(role) {
+  return (req, res, next) => {
+    if (req.user.role !== role) {
+      return res.status(403).json({ message: 'Forbidden' });
+    }
+    next();
+  };
+}
+
+import Stripe from 'stripe';
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+
+// CREATE OR GET STRIPE CUSTOMER
+async function getOrCreateCustomer(user) {
+  if (user.stripe_customer_id) return user.stripe_customer_id;
+
+  const customer = await stripe.customers.create({
+    email: user.email,
+    name: user.name,
+  });
+
+  await db.query(
+    'UPDATE users SET stripe_customer_id = ? WHERE id = ?',
+    [customer.id, user.id]
+  );
+
+  return customer.id;
+}
+
+// CREATE CHECKOUT SESSION
+
+async function createSubscription(user, priceId) {
+  const customerId = await getOrCreateCustomer(user);
+
+  const session = await stripe.checkout.sessions.create({
+    mode: 'subscription',
+    customer: customerId,
+    line_items: [
+      {
+        price: priceId,
+        quantity: 1,
+      },
+    ],
+    success_url: `${process.env.FRONTEND_URL}/success`,
+    cancel_url: `${process.env.FRONTEND_URL}/cancel`,
+  });
+
+  return session.url;
+}
+
+app.post(
+  '/stripe/webhook',
+  bodyParser.raw({ type: 'application/json' }),
+  (req, res) => {
+    const sig = req.headers['stripe-signature'];
+
+    const event = stripe.webhooks.constructEvent(
+      req.body,
+      sig,
+      process.env.STRIPE_WEBHOOK_SECRET
+    );
+
+    handleStripeEvent(event);
+
+    res.json({ received: true });
+  }
+);
+
+async function handleStripeEvent(event) {
+  if (event.type === 'customer.subscription.created' ||
+      event.type === 'customer.subscription.updated') {
+
+    const sub = event.data.object;
+
+    const user = await db.query(
+      'SELECT id FROM users WHERE stripe_customer_id = ?',
+      [sub.customer]
+    );
+
+    if (!user.length) return;
+
+    await db.query(`
+      INSERT INTO subscriptions (
+        user_id,
+        stripe_subscription_id,
+        stripe_price_id,
+        status,
+        current_period_start,
+        current_period_end,
+        cancel_at_period_end
+      )
+      VALUES (?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?), ?)
+      ON DUPLICATE KEY UPDATE
+        status = VALUES(status),
+        current_period_start = VALUES(current_period_start),
+        current_period_end = VALUES(current_period_end),
+        cancel_at_period_end = VALUES(cancel_at_period_end)
+    `, [
+      user[0].id,
+      sub.id,
+      sub.items.data[0].price.id,
+      sub.status,
+      sub.current_period_start,
+      sub.current_period_end,
+      sub.cancel_at_period_end
+    ]);
+  }
+}
+
+async function cancelSubscription(stripeSubscriptionId) {
+  await stripe.subscriptions.update(stripeSubscriptionId, {
+    cancel_at_period_end: true,
+  });
+}
+
+// CREATE SUBSCRIPTION ENDPOINT
+
+router.post(
+  '/user/subscriptions',
+  auth,
+  async (req, res) => {
+    const { priceId } = req.body;
+
+    const user = await db.query(
+      'SELECT * FROM users WHERE id = ?',
+      [req.user.id]
+    );
+
+    const checkoutUrl = await createSubscription(user[0], priceId);
+
+    res.json({ url: checkoutUrl });
+  }
+);
+
+// CANCEL SUBSCRIPTION ENDPOINT
+router.post(
+  '/user/subscriptions/:id/cancel',
+  auth,
+  async (req, res) => {
+    const sub = await db.query(
+      'SELECT * FROM subscriptions WHERE id = ? AND user_id = ?',
+      [req.params.id, req.user.id]
+    );
+
+    if (!sub.length) {
+      return res.status(404).json({ message: 'Subscription not found' });
+    }
+
+    await cancelSubscription(sub[0].stripe_subscription_id);
+
+    res.json({
+      message: 'Subscription will be canceled at period end'
+    });
+  }
+);
+
+// USER HISTORY
+
+router.get(
+  '/user/subscriptions',
+  auth,
+  async (req, res) => {
+    const subs = await db.query(
+      `SELECT *
+       FROM subscriptions
+       WHERE user_id = ?
+       ORDER BY created_at DESC`,
+      [req.user.id]
+    );
+
+    res.json(subs);
+  }
+);
+
+
+// ADMIN - CREATE SUBSCRIPTION
+
+router.post(
+  '/admin/users/:userId/subscriptions',
+  auth,
+  requireRole('admin'),
+  async (req, res) => {
+    const { priceId } = req.body;
+
+    const user = await db.query(
+      'SELECT * FROM users WHERE id = ?',
+      [req.params.userId]
+    );
+
+    if (!user.length) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    const url = await createSubscription(user[0], priceId);
+
+    res.json({ url });
+  }
+);
+
+// ADMIN - CANCEL SUBSCRIPTION
+
+router.post(
+  '/admin/subscriptions/:id/cancel',
+  auth,
+  requireRole('admin'),
+  async (req, res) => {
+    const sub = await db.query(
+      'SELECT * FROM subscriptions WHERE id = ?',
+      [req.params.id]
+    );
+
+    if (!sub.length) {
+      return res.status(404).json({ message: 'Subscription not found' });
+    }
+
+    await cancelSubscription(sub[0].stripe_subscription_id);
+
+    res.json({ message: 'Subscription canceled at period end' });
+  }
+);
+
+
+// ADMIN - VIEW ALL SUBSCRIPTIONS
+
+router.get(
+  '/admin/subscriptions',
+  auth,
+  requireRole('admin'),
+  async (req, res) => {
+    const subs = await db.query(`
+      SELECT u.email, s.*
+      FROM subscriptions s
+      JOIN users u ON u.id = s.user_id
+      ORDER BY s.created_at DESC
+    `);
+
+    res.json(subs);
+  }
+);
+
+// ADMIN - VIEW ALL SUBSCRIPTIONS BY USER
+
+router.get(
+  '/admin/users/:userId/subscriptions',
+  auth,
+  requireRole('admin'),
+  async (req, res) => {
+    const subs = await db.query(
+      `SELECT *
+       FROM subscriptions
+       WHERE user_id = ?
+       ORDER BY created_at DESC`,
+      [req.params.userId]
+    );
+
+    res.json(subs);
+  }
+);

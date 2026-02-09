@@ -96,7 +96,6 @@ export const ApiService = {
         "Content-Type": "application/json",
         Authorization: `Bearer ${firebaseToken}`,
       },
-      body: JSON.stringify({ role }), // якщо роль потрібна
     });
 
     if (!res.ok) {
@@ -131,15 +130,25 @@ export const ApiService = {
 
     const idToken = await firebaseUser.getIdToken();
 
-    const res = await fetch(`${BASE_URL}/auth/register`, {
+    const res = await fetch(`${BASE_URL}/auth/google`, {
       method: "POST",
       headers: {
+        "Content-Type": "application/json",
         Authorization: `Bearer ${idToken}`,
       },
+      body: JSON.stringify({
+        name: firebaseUser.displayName,
+        email: firebaseUser.email,
+        firebaseUid: firebaseUser.uid,
+        provider: "GOOGLE",
+      }),
     });
 
-    const userData = await res.json();
+    if (!res.ok) {
+      throw new Error("Google login failed");
+    }
 
+    const userData = await res.json();
     setAuthToken(userData.token);
     return userData;
   },

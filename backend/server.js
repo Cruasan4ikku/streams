@@ -7,9 +7,13 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 
+const admin = require('firebase-admin');
+var serviceAccount = require("./key/serviceAccountKey.json");
 const PORT = process.env.PORT || 3000;
 const Stripe = require('stripe');
-
+admin.initializeApp({
+  credential: admin.credential.cert(serviceAccount)
+});
 const app = express();
 app.post(
   '/stripe/webhook',
@@ -846,65 +850,108 @@ app.get('/', (req, res) => {
 app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', timestamp: new Date() });
 });
-
 app.post('/api/auth/login', async (req, res) => {
-  const { email, password, isSocial, name, provider } = req.body;
-  
-  try {
-    const [rows] = await pool.query('SELECT * FROM users WHERE email = ?', [email]);
-    
-    if (rows.length > 0) {
-      const user = rows[0];
-      if (user.status === 'BLOCKED') return res.status(403).json({ error: 'Account blocked' });
-      
-      // For non-social login, verify password
-      if (!isSocial) {
-        if (!password) {
-          return res.status(400).json({ error: 'Password is required' });
-        }
-        if (!user.password) {
-          return res.status(400).json({ error: 'This account was created with social login. Please use social login or reset your password.' });
-        }
-        const isValidPassword = await bcrypt.compare(password, user.password);
-        if (!isValidPassword) {
-          return res.status(401).json({ error: 'Invalid password' });
-        }
-      }
-
-      await pool.query('UPDATE users SET last_active_time = NOW() WHERE id = ?', [user.id]);
-      user.usageMinutes = parseFloat(user.usage_minutes || 0);
-      user.websiteUrl = user.website_url;
-      user.billingCycleStart = user.created_at_time; 
-      
-      // Generate JWT token
-      const token = jwt.sign(
-        { userId: user.id, email: user.email, role: user.role },
-        process.env.JWT_SECRET || 'your-secret-key',
-        { expiresIn: '24h' }
-      );
-      
-      return res.json({ ...user, token });
-    } else {
-      if (isSocial) {
-        const id = crypto.randomUUID();
-        const newUser = { id, email, name, role: 'USER', status: 'ACTIVE', plan: 'FREE', provider: provider || 'GOOGLE', usage_minutes: 0 };
-        await pool.query('INSERT INTO users (id, email, name, role, status, plan, provider, usage_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [id, email, name, 'USER', 'ACTIVE', 'FREE', provider, 0]);
-        
-        // Generate JWT token for new user
-        const token = jwt.sign(
-          { userId: id, email, role: 'USER' },
-          process.env.JWT_SECRET || 'your-secret-key',
-          { expiresIn: '24h' }
-        );
-        
-        return res.json({ ...newUser, usageMinutes: 0, websiteUrl: '', billingCycleStart: new Date().toISOString(), token });
-      } else {
-        return res.status(404).json({ error: 'User not found' });
-      }
-    }
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Missing or invalid Authorization header' });
   }
+
+  const idToken = authHeader.split(' ')[1];
+
+  try {
+    // 1️⃣ Розпізнаємо Firebase користувача
+    const decodedToken = await admin.auth().verifyIdToken(idToken);
+    const { uid, email, name, picture } = decodedToken;
+
+    // 2️⃣ Шукаємо користувача у базі
+    const [rows] = await pool.query('SELECT * FROM users WHERE firebase_uid = ?', [uid]);
+
+    let user;
+    if (rows.length > 0) {
+      // Користувач існує
+      user = rows[0];
+
+      // Оновлюємо час останньої активності
+      await pool.query('UPDATE users SET last_active = NOW() WHERE id = ?', [user.id]);
+    } else {
+      // Новий користувач → створюємо
+      const id = crypto.randomUUID();
+      user = {
+        id,
+        email,
+        name: name || email.split('@')[0],
+        role: 'USER',
+        status: 'ACTIVE',
+        plan: 'FREE',
+        provider: 'GOOGLE',
+        usage_minutes: 0,
+        firebase_uid: uid,
+      };
+
+      await pool.query(
+        'INSERT INTO users (id, email, name, role, status, plan, provider, usage_minutes, firebase_uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [id, user.email, user.name, user.role, user.status, user.plan, user.provider, 0, uid]
+      );
+    }
+
+    // 3️⃣ Генеруємо власний JWT бекенду
+    const token = jwt.sign(
+      { userId: user.id, email: user.email, role: user.role },
+      process.env.JWT_SECRET || 'your-secret-key',
+      { expiresIn: '24h' }
+    );
+
+    // 4️⃣ Відповідаємо фронтенду
+    res.json({
+      ...user,
+      usageMinutes: parseFloat(user.usage_minutes || 0),
+      websiteUrl: user.website_url || '',
+      billingCycleStart: user.created_at ? user.created_at.toISOString() : new Date().toISOString(),
+      token
+    });
+  } catch (err) {
+    console.error('Firebase login error:', err);
+    res.status(401).json({ error: 'Backend auth failed' });
+  }
+});
+app.post('/api/auth/google', async (req, res) => {
+  const { name, email, firebaseUid } = req.body;
+
+  if (!email || !firebaseUid) {
+    return res.status(400).json({ error: 'Invalid Google auth data' });
+  }
+
+  // 1. шукаємо користувача
+  const [rows] = await pool.query(
+    'SELECT * FROM users WHERE firebase_uid = ? OR email = ?',
+    [firebaseUid, email]
+  );
+
+  let user;
+
+  if (rows.length) {
+    user = rows[0];
+  } else {
+    // 2. створюємо
+    const id = crypto.randomUUID();
+    await pool.query(
+      `INSERT INTO users
+       (id, email, name, role, status, plan, provider, firebase_uid)
+       VALUES (?, ?, ?, 'USER', 'ACTIVE', 'FREE', 'GOOGLE', ?)`,
+      [id, email, name, firebaseUid]
+    );
+
+    user = { id, email, name, role: 'USER' };
+  }
+
+  // 3. JWT
+  const token = jwt.sign(
+    { userId: user.id, email: user.email, role: user.role },
+    process.env.JWT_SECRET,
+    { expiresIn: '24h' }
+  );
+  console.log('Google auth successful for user:', token);
+  res.json({ ...user, token });
 });
 
 app.post('/api/auth/logout', (req, res) => {
@@ -912,43 +959,49 @@ app.post('/api/auth/logout', (req, res) => {
 });
 
 app.post('/api/auth/register', async (req, res) => {
-  const { name, email, password, role = 'USER' } = req.body;
-  
-  // Validation
-  if (!name || !email || !password) {
-    return res.status(400).json({ error: 'Name, email, and password are required' });
-  }
-  if (password.length < 6) {
-    return res.status(400).json({ error: 'Password must be at least 6 characters long' });
-  }
-  
-  try {
-    // Check if user already exists
-    const [existing] = await pool.query('SELECT id FROM users WHERE email = ?', [email]);
-    if (existing.length > 0) {
-      return res.status(400).json({ error: 'User already exists with this email' });
+    try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader) {
+      return res.status(401).json({ error: 'No token provided' });
     }
-    
-    // Hash the password
-    const hashedPassword = await bcrypt.hash(password, 10);
-    
-    // Create new user
-    const id = crypto.randomUUID();
-    await pool.query(
-      'INSERT INTO users (id, email, name, password, role, status, plan, provider, usage_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', 
-      [id, email, name, hashedPassword, role, 'ACTIVE', 'FREE', 'EMAIL', 0]
+
+    const idToken = authHeader.replace('Bearer ', '');
+    const decodedToken = await admin.auth().verifyIdToken(idToken);
+
+    let email = decodedToken.email;
+    let name = decodedToken.name || email.split('@')[0];
+    let firebaseUid = decodedToken.uid;
+    let password = NULL;
+
+    if (!email) {
+      return res.status(400).json({ error: 'Firebase token has no email' });
+    }
+
+    const [existing] = await pool.query(
+      'SELECT id FROM users WHERE email = ? OR firebase_uid = ?',
+      [email, firebaseUid]
     );
-    
-    // Generate JWT token
+    if (existing.length > 0) {
+      return res.status(400).json({ error: 'User already exists' });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
+    const id = crypto.randomUUID();
+
+    await pool.query(
+      'INSERT INTO users (id, email, name, password, role, status, plan, provider, firebase_uid, usage_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [id, email, name, hashedPassword, 'USER', 'ACTIVE', 'FREE', 'GOOGLE', firebaseUid, 0]
+    );
+
     const token = jwt.sign(
-      { userId: id, email, role },
+      { userId: id, email, role: 'USER' },
       process.env.JWT_SECRET || 'your-secret-key',
       { expiresIn: '24h' }
     );
-    
-    const user = { id, email, name, role, status: 'ACTIVE', plan: 'FREE', provider: 'EMAIL', usageMinutes: 0, websiteUrl: '', billingCycleStart: new Date().toISOString() };
-    res.json({ ...user, token });
+
+    res.json({ id, email, name, role: 'USER', token });
   } catch (err) {
+    console.error(err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -1586,17 +1639,27 @@ function generatePlayerHtml(uid) {
 
 // STRIPE
 
-// BASE MIDDLEWARE
 function auth(req, res, next) {
-  // приклад: req.user = { id, role }
-  if (!req.user) {
-    return res.status(401).json({ message: 'Unauthorized' });
+  const authHeader = req.headers['authorization'];
+  if (!authHeader) return res.status(401).json({ message: 'Unauthorized' });
+
+  const token = authHeader.split(' ')[1]; // Bearer <token>
+  if (!token) return res.status(401).json({ message: 'Unauthorized' });
+
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'your-secret-key');
+    req.user = decoded; 
+    next();
+  } catch (err) {
+    return res.status(401).json({ message: 'Unauthorized', error: err.message });
   }
-  next();
 }
 
 function requireRole(role) {
   return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ message: 'Unauthorized' });
+    }
     if (req.user.role !== role) {
       return res.status(403).json({ message: 'Forbidden' });
     }
@@ -1615,7 +1678,7 @@ async function getOrCreateCustomer(user) {
     name: user.name,
   });
 
-  await db.query(
+  await pool.query(
     'UPDATE users SET stripe_customer_id = ? WHERE id = ?',
     [customer.id, user.id]
   );
@@ -1651,14 +1714,14 @@ async function handleStripeEvent(event) {
 
     const sub = event.data.object;
 
-    const user = await db.query(
+    const user = await pool.query(
       'SELECT id FROM users WHERE stripe_customer_id = ?',
       [sub.customer]
     );
 
     if (!user.length) return;
 
-    await db.query(`
+    await pool.query(`
       INSERT INTO subscriptions (
         user_id,
         stripe_subscription_id,
@@ -1694,13 +1757,24 @@ async function cancelSubscription(stripeSubscriptionId) {
 
 // CREATE SUBSCRIPTION ENDPOINT
 
+app.get(
+  '/api/subscriptions/prices',
+  auth,
+  requireRole('ADMIN'),
+  async (req, res) => {
+    const prices = await stripe.prices.list({
+  limit: 10
+});
+    res.json(prices.data);
+  })
+
 app.post(
-  '/user/subscriptions',
+  '/api/user/subscriptions',
   auth,
   async (req, res) => {
     const { priceId } = req.body;
 
-    const user = await db.query(
+    const user = await pool.query(
       'SELECT * FROM users WHERE id = ?',
       [req.user.id]
     );
@@ -1713,10 +1787,10 @@ app.post(
 
 // CANCEL SUBSCRIPTION ENDPOINT
 app.post(
-  '/user/subscriptions/:id/cancel',
+  '/api/user/subscriptions/cancel',
   auth,
   async (req, res) => {
-    const sub = await db.query(
+    const sub = await pool.query(
       'SELECT * FROM subscriptions WHERE id = ? AND user_id = ?',
       [req.params.id, req.user.id]
     );
@@ -1736,10 +1810,10 @@ app.post(
 // USER HISTORY
 
 app.get(
-  '/user/subscriptions',
+  '/api/user/subscriptions',
   auth,
   async (req, res) => {
-    const subs = await db.query(
+    const subs = await pool.query(
       `SELECT *
        FROM subscriptions
        WHERE user_id = ?
@@ -1755,13 +1829,13 @@ app.get(
 // ADMIN - CREATE SUBSCRIPTION
 
 app.post(
-  '/admin/users/:userId/subscriptions',
+  '/api/admin/users/:userId/subscriptions',
   auth,
-  requireRole('admin'),
+  requireRole('ADMIN'),
   async (req, res) => {
     const { priceId } = req.body;
 
-    const user = await db.query(
+    const user = await pool.query(
       'SELECT * FROM users WHERE id = ?',
       [req.params.userId]
     );
@@ -1779,11 +1853,11 @@ app.post(
 // ADMIN - CANCEL SUBSCRIPTION
 
 app.post(
-  '/admin/subscriptions/:id/cancel',
+  '/api/admin/subscriptions/:id/cancel',
   auth,
-  requireRole('admin'),
+  requireRole('ADMIN'),
   async (req, res) => {
-    const sub = await db.query(
+    const sub = await pool.query(
       'SELECT * FROM subscriptions WHERE id = ?',
       [req.params.id]
     );
@@ -1802,11 +1876,11 @@ app.post(
 // ADMIN - VIEW ALL SUBSCRIPTIONS
 
 app.get(
-  '/admin/subscriptions',
+  '/api/admin/subscriptions',
   auth,
-  requireRole('admin'),
+  requireRole('ADMIN'),
   async (req, res) => {
-    const subs = await db.query(`
+    const subs = await pool.query(`
       SELECT u.email, s.*
       FROM subscriptions s
       JOIN users u ON u.id = s.user_id
@@ -1820,11 +1894,11 @@ app.get(
 // ADMIN - VIEW ALL SUBSCRIPTIONS BY USER
 
 app.get(
-  '/admin/users/:userId/subscriptions',
+  '/api/admin/users/:userId/subscriptions',
   auth,
-  requireRole('admin'),
+  requireRole('ADMIN'),
   async (req, res) => {
-    const subs = await db.query(
+    const subs = await pool.query(
       `SELECT *
        FROM subscriptions
        WHERE user_id = ?

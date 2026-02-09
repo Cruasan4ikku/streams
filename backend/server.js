@@ -8,12 +8,12 @@ const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 
 const PORT = process.env.PORT || 3000;
+const Stripe = require('stripe');
 
 const app = express();
-
 app.post(
   '/stripe/webhook',
-  bodyParser.raw({ type: 'application/json' }),
+  express.raw({ type: 'application/json' }),
   (req, res) => {
     let event;
 
@@ -24,15 +24,15 @@ app.post(
         process.env.STRIPE_WEBHOOK_SECRET
       );
     } catch (err) {
-      console.error('Webhook signature error', err.message);
-      return res.status(400).send(`Webhook Error`);
+      console.error('❌ Webhook signature error:', err.message);
+      return res.status(400).send('Webhook Error');
     }
 
     handleStripeEvent(event);
-    res.json({ received: true });
+
+    res.status(200).json({ received: true });
   }
 );
-
 app.use(express.json());
 
 const JWK_B64 = process.env.JWK_B64 || "";
@@ -410,8 +410,8 @@ pool.getConnection()
     console.error("Ensure MySQL is running and .env is configured correctly.");
   });
 
-const createVideoUploadRouter = require('./videoUpload');
-app.use('/api', createVideoUploadRouter(pool));
+const createVideoUploadapp = require('./videoUpload');
+app.use('/api', createVideoUploadapp(pool));
 
 app.use(cors({ origin: '*' }));
 
@@ -1587,7 +1587,7 @@ function generatePlayerHtml(uid) {
 // STRIPE
 
 // BASE MIDDLEWARE
-export function auth(req, res, next) {
+function auth(req, res, next) {
   // приклад: req.user = { id, role }
   if (!req.user) {
     return res.status(401).json({ message: 'Unauthorized' });
@@ -1595,7 +1595,7 @@ export function auth(req, res, next) {
   next();
 }
 
-export function requireRole(role) {
+function requireRole(role) {
   return (req, res, next) => {
     if (req.user.role !== role) {
       return res.status(403).json({ message: 'Forbidden' });
@@ -1604,7 +1604,6 @@ export function requireRole(role) {
   };
 }
 
-import Stripe from 'stripe';
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
 // CREATE OR GET STRIPE CUSTOMER
@@ -1645,23 +1644,6 @@ async function createSubscription(user, priceId) {
   return session.url;
 }
 
-app.post(
-  '/stripe/webhook',
-  bodyParser.raw({ type: 'application/json' }),
-  (req, res) => {
-    const sig = req.headers['stripe-signature'];
-
-    const event = stripe.webhooks.constructEvent(
-      req.body,
-      sig,
-      process.env.STRIPE_WEBHOOK_SECRET
-    );
-
-    handleStripeEvent(event);
-
-    res.json({ received: true });
-  }
-);
 
 async function handleStripeEvent(event) {
   if (event.type === 'customer.subscription.created' ||
@@ -1712,7 +1694,7 @@ async function cancelSubscription(stripeSubscriptionId) {
 
 // CREATE SUBSCRIPTION ENDPOINT
 
-router.post(
+app.post(
   '/user/subscriptions',
   auth,
   async (req, res) => {
@@ -1730,7 +1712,7 @@ router.post(
 );
 
 // CANCEL SUBSCRIPTION ENDPOINT
-router.post(
+app.post(
   '/user/subscriptions/:id/cancel',
   auth,
   async (req, res) => {
@@ -1753,7 +1735,7 @@ router.post(
 
 // USER HISTORY
 
-router.get(
+app.get(
   '/user/subscriptions',
   auth,
   async (req, res) => {
@@ -1772,7 +1754,7 @@ router.get(
 
 // ADMIN - CREATE SUBSCRIPTION
 
-router.post(
+app.post(
   '/admin/users/:userId/subscriptions',
   auth,
   requireRole('admin'),
@@ -1796,7 +1778,7 @@ router.post(
 
 // ADMIN - CANCEL SUBSCRIPTION
 
-router.post(
+app.post(
   '/admin/subscriptions/:id/cancel',
   auth,
   requireRole('admin'),
@@ -1819,7 +1801,7 @@ router.post(
 
 // ADMIN - VIEW ALL SUBSCRIPTIONS
 
-router.get(
+app.get(
   '/admin/subscriptions',
   auth,
   requireRole('admin'),
@@ -1837,7 +1819,7 @@ router.get(
 
 // ADMIN - VIEW ALL SUBSCRIPTIONS BY USER
 
-router.get(
+app.get(
   '/admin/users/:userId/subscriptions',
   auth,
   requireRole('admin'),

@@ -1,0 +1,5 @@
+{
+  "name": "Stream Demo",
+  "description": "A comprehensive video streaming management platform for administrators and users, featuring subscription management, access control, and detailed streaming analytics.",
+  "requestFramePermissions": []
+}

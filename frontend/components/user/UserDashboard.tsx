@@ -22,7 +22,7 @@ interface UserDashboardProps {
   onUpdateUser: (user: User) => void;
 }
 
-type StatPeriod = 'day' | 'week' | 'month' | 'plan';
+type StatPeriod = 'week' | 'month' | 'prevMonth';
 
 export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpdateUser }) => {
 
@@ -31,8 +31,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
         const TRAFFIC_PER_PAGE = 5;
         const [activeTab, setActiveTab] = useState<'dashboard' | 'gallery' | 'profile' | 'subscription'>('dashboard');
         const [websiteUrl, setWebsiteUrl] = useState(currentUser.websiteUrl);
-
-        const [videoPage, setVideoPage] = useState(1);
         const [stats, setStats] = useState<DailyStat[]>([]);
         // Filtered stats by user's allowed origin/domain
 
@@ -50,19 +48,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
             const cached = localStorage.getItem(`userVideosTotal_${currentUser.id}`);
             return cached ? Number(cached) : 0;
         });
-
-        // Reset filter (websiteUrl) when changing page or tab
-        useEffect(() => {
-            setWebsiteUrl(currentUser.websiteUrl);
-        }, [videoPage, activeTab, currentUser.websiteUrl]);
+        const [videoPage, setVideoPage] = useState(1);
         const ITEMS_PER_PAGE = 5;
 
         // Statistics Filter State
         const [selectedPeriod, setSelectedPeriod] = useState<StatPeriod>('month');
         const [isLoadingStats, setIsLoadingStats] = useState(false);
-        // For plan-wide stats
-        const [planStats, setPlanStats] = useState<DailyStat[]>([]);
-        const [isLoadingPlanStats, setIsLoadingPlanStats] = useState(false);
 
         // Modal States
         const [playingVideo, setPlayingVideo] = useState<{url: string, title: string, tokenId?: string} | null>(null);
@@ -85,20 +76,14 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
             localStorage.setItem(`userVideos_${currentUser.id}`, JSON.stringify(videoData.data));
             localStorage.setItem(`userVideosTotal_${currentUser.id}`, String(videoData.total));
 
-            // 2. Fetch Stats for selected period
+            // 2. Fetch Stats
             setIsLoadingStats(true);
             const { start, end } = getDateRange(selectedPeriod);
+            console.log('[UserDashboard] Fetching stats for websiteUrl:', currentUser.websiteUrl, 'from', start, 'to', end);
             const statData = await ApiService.getStats(currentUser.id, start, end);
+            console.log('[UserDashboard] statData:', statData);
             setStats(statData);
             setIsLoadingStats(false);
-
-            // 3. Fetch Plan-wide stats (since subscription)
-            if (selectedPeriod === 'plan' && currentUser.billingCycleStart) {
-                setIsLoadingPlanStats(true);
-                const planStatData = await ApiService.getStats(currentUser.id, currentUser.billingCycleStart, undefined);
-                setPlanStats(planStatData);
-                setIsLoadingPlanStats(false);
-            }
         } catch (e) {
             console.error("Failed to load dashboard data", e);
         }
@@ -107,22 +92,18 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
   const getDateRange = (period: StatPeriod) => {
       const end = new Date();
       const start = new Date();
-      if (period === 'day') {
-          // today only
-      } else if (period === 'week') {
+      if (period === 'week') {
           start.setDate(end.getDate() - 7);
       } else if (period === 'month') {
-          start.setDate(end.getDate() - 30);
-      } else if (period === 'plan' && currentUser.billingCycleStart) {
-          // Use billingCycleStart as start
-          return {
-              start: currentUser.billingCycleStart.split('T')[0],
-              end: end.toISOString().split('T')[0]
-          };
+          start.setDate(1);
+      } else if (period === 'prevMonth') {
+          start.setMonth(start.getMonth() - 1);
+          start.setDate(1);
+          end.setDate(0);
       }
-      return {
-          start: start.toISOString().split('T')[0],
-          end: end.toISOString().split('T')[0]
+      return { 
+          start: start.toISOString().split('T')[0], 
+          end: end.toISOString().split('T')[0] 
       };
   };
 
@@ -264,9 +245,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
                         <div className="bg-indigo-600 h-2 rounded-full transition-all duration-500" style={{ width: `${progress}%` }}></div>
                     </div>
                     <p className="text-xs text-slate-500">
-                        {selectedPeriod === 'plan' ?
-                          `${usage} min used since subscription` :
-                          `${usage} min used of ${limit === Infinity ? 'Unlimited' : limit} min`}
+                        {`${usage} min used of ${limit === Infinity ? 'Unlimited' : limit} min`}
                     </p>
                 </div>
 
@@ -282,17 +261,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
                <BarChart3 size={20} />
              </div>
           </div>
-                    <div className="mt-4 flex gap-2">
-                            <button onClick={() => setSelectedPeriod('day')} className={`px-2 py-1 text-xs rounded ${selectedPeriod === 'day' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100'}`}>Day</button>
-                            <button onClick={() => setSelectedPeriod('week')} className={`px-2 py-1 text-xs rounded ${selectedPeriod === 'week' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100'}`}>Week</button>
-                            <button onClick={() => setSelectedPeriod('month')} className={`px-2 py-1 text-xs rounded ${selectedPeriod === 'month' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100'}`}>Month</button>
-                            <button
-                                onClick={() => setSelectedPeriod('plan')}
-                                className={`px-2 py-1 text-xs rounded ${selectedPeriod === 'plan' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100'}`}
-                            >
-                                Current Plan
-                            </button>
-                    </div>
+          <div className="mt-4 flex gap-2">
+              <button onClick={() => setSelectedPeriod('week')} className={`px-2 py-1 text-xs rounded ${selectedPeriod === 'week' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100'}`}>Week</button>
+              <button onClick={() => setSelectedPeriod('month')} className={`px-2 py-1 text-xs rounded ${selectedPeriod === 'month' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100'}`}>Month</button>
+              <button onClick={() => setSelectedPeriod('prevMonth')} className={`px-2 py-1 text-xs rounded ${selectedPeriod === 'prevMonth' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100'}`}>Prev</button>
+          </div>
         </div>
 
         <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-200 cursor-pointer hover:border-indigo-300 transition-colors" onClick={() => setActiveTab('profile')}>
@@ -361,7 +334,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({ currentUser, onUpd
                        <table className="w-full text-sm text-left">
                            <thead className="text-xs text-slate-500 uppercase bg-slate-50 border-b">
                                <tr>
-                                   <th className="px-4 py-3">Domain</th>
+                                   <th className="px-4 py-3">Source Domain</th>
                                    <th className="px-4 py-3 text-right">Minutes</th>
                                </tr>
                            </thead>

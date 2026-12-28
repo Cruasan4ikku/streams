@@ -44,8 +44,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
     setIsLoading(true);
     setError('');
     
+    const mockEmail = provider === 'GOOGLE' ? 'google_user@gmail.com' : 'fb_user@facebook.com';
+    const mockName = provider === 'GOOGLE' ? 'Google User' : 'Facebook User';
+
     try {
-        const user = await ApiService.loginWithGoogle();
+        const user = await ApiService.login(mockEmail, undefined, true, mockName, provider);
         onLogin(user);
     } catch (err) {
         console.error("Social Login Error:", err);
@@ -81,7 +84,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
         <div className="text-center">
           <div className="mx-auto w-12 h-12 bg-indigo-600 rounded-xl flex items-center justify-center text-white font-bold text-xl mb-4">S</div>
           <h1 className="text-2xl font-bold text-slate-900">{isRegister ? 'Create Account' : 'Welcome Back'}</h1>
-          <p className="mt-2 text-sm text-slate-500">StreamStats Hub Access</p>
+          <p className="mt-2 text-sm text-slate-500">Stream Demo Access</p>
         </div>
 
         {error && (
@@ -106,6 +109,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
             </div>
           </div>
 
+          {isRegister && (
+             <div className="flex items-center p-3 bg-slate-50 rounded-lg border border-slate-100">
+                <input 
+                    type="checkbox" 
+                    id="adminReg" 
+                    checked={wantsAdmin} 
+                    onChange={(e) => setWantsAdmin(e.target.checked)}
+                    className="h-4 w-4 text-indigo-600 focus:ring-indigo-500 border-slate-300 rounded"
+                />
+                <label htmlFor="adminReg" className="ml-2 block text-sm text-slate-700 flex items-center gap-2 cursor-pointer select-none">
+                    <ShieldCheck size={16} className="text-slate-400" />
+                    Register as Administrator
+                </label>
+             </div>
+          )}
+
           <Button type="submit" className="w-full" loading={isLoading}>
              {isRegister ? (wantsAdmin ? 'Register Admin Account' : 'Register Customer Account') : 'Sign In'}
           </Button>
@@ -118,11 +137,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
                     <div className="relative flex justify-center text-xs uppercase"><span className="px-2 bg-white text-slate-400">Or continue with</span></div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3">
+                <div className="grid grid-cols-2 gap-3">
                     <button onClick={() => handleSocialLogin('GOOGLE')} disabled={isLoading} className="flex items-center justify-center gap-2 p-2 border rounded-lg hover:bg-slate-50 transition">
                         <span className="text-sm font-medium text-slate-600">Google</span>
                     </button>
-                   
+                    <button onClick={() => handleSocialLogin('FACEBOOK')} disabled={isLoading} className="flex items-center justify-center gap-2 p-2 border rounded-lg hover:bg-slate-50 transition">
+                        <span className="text-sm font-medium text-slate-600">Facebook</span>
+                    </button>
                 </div>
             </>
         )}

@@ -39,11 +39,7 @@ export const VideoGallery: React.FC<VideoGalleryProps> = ({ currentUser }) => {
       setLoading(true);
       setError(null);
       const response = await ApiService.getVideos(currentPage, VIDEOS_PER_PAGE, currentUser.id);
-      // Remove any videos from client state that are not in the server response
-      setVideos(prevVideos => {
-        const serverIds = new Set(response.data.map(v => v.id));
-        return response.data.filter(v => serverIds.has(v.id));
-      });
+      setVideos(response.data);
       setTotalVideos(response.total);
     } catch (err) {
       console.error('Failed to fetch videos:', err);
@@ -89,21 +85,28 @@ export const VideoGallery: React.FC<VideoGalleryProps> = ({ currentUser }) => {
     });
   };
 
-  const [notFoundVideos, setNotFoundVideos] = useState<{ [id: string]: boolean }>({});
-
   const handleImageError = (videoId: string, event: React.SyntheticEvent<HTMLImageElement>) => {
     const img = event.currentTarget;
+    // Check if it's a 401 or 404
     fetch(img.src, { method: 'HEAD' })
       .then(res => {
-        if (res.status === 404) {
-          setNotFoundVideos(prev => ({ ...prev, [videoId]: true }));
+        if (res.status === 401) {
+          console.error(`Thumbnail for video ${videoId} returned 401 Unauthorized. Signed URL issue?`);
+          // Set to a placeholder
+          img.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjEyMCIgdmlld0JveD0iMCAwIDIwMCAxMjAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxyZWN0IHdpZHRoPSIyMDAiIGhlaWdodD0iMTIwIiBmaWxsPSIjRjNGNEY2Ii8+Cjx0ZXh0IHg9IjEwMCIgeT0iNjAiIGZvbnQtZmFtaWx5PSJBcmlhbCwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzk5QTBBRSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+VGh1bWJuYWlsIE5vdCBBdmFpbGFibGU8L3RleHQ+Cjwvc3ZnPg==';
+        } else if (res.status === 404) {
+          console.error(`Thumbnail for video ${videoId} returned 404 Not Found. Video may be deleted.`);
+          img.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjEyMCIgdmlld0JveD0iMCAwIDIwMCAxMjAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxyZWN0IHdpZHRoPSIyMDAiIGhlaWdodD0iMTIwIiBmaWxsPSIjRjNGNEY2Ii8+Cjx0ZXh0IHg9IjEwMCIgeT0iNjAiIGZvbnQtZmFtaWx5PSJBcmlhbCwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzk5QTBBRSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+VGh1bWJuYWlsIE5vdCBGb3VuZDwvdGV4dD4KPHRleHQgeD0iMTAwIiB5PSI4MCIgZm9udC1mYW1pbHk9IkFyaWFsLCBzYW5zLXNlcmlmIiBmb250LXNpemU9IjEwIiBmaWxsPSIjOTlBMEFBIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIj5WaWRlbyBtYXkgYmUgZGVsZXRlZDwvdGV4dD4KPC9zdmc+';
+        } else {
+          // Other error, set generic placeholder
+          img.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjEyMCIgdmlld0JveD0iMCAwIDIwMCAxMjAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxyZWN0IHdpZHRoPSIyMDAiIGhlaWdodD0iMTIwIiBmaWxsPSIjRjNGNEY2Ii8+Cjx0ZXh0IHg9IjEwMCIgeT0iNjAiIGZvbnQtZmFtaWx5PSJBcmlhbCwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzk5QTBBRSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+SW1hZ2UgRXJyb3I8L3RleHQ+Cjwvc3ZnPg==';
         }
-        // Optionally handle 401 or other errors as before
       })
       .catch(() => {
-        // Network or other error
+        // Fetch failed, set generic placeholder
+        img.src = 'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjAwIiBoZWlnaHQ9IjEyMCIgdmlld0JveD0iMCAwIDIwMCAxMjAiIGZpbGw9Im5vbmUiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+CjxyZWN0IHdpZHRoPSIyMDAiIGhlaWdodD0iMTIwIiBmaWxsPSIjRjNGNEY2Ii8+Cjx0ZXh0IHg9IjEwMCIgeT0iNjAiIGZvbnQtZmFtaWx5PSJBcmlhbCwgc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxNCIgZmlsbD0iIzk5QTBBRSIgdGV4dC1hbmNob3I9Im1pZGRsZSI+SW1hZ2UgRXJyb3I8L3RleHQ+Cjwvc3ZnPg==';
       });
-    };
+  };
 
   const totalPages = Math.ceil(totalVideos / VIDEOS_PER_PAGE);
 
@@ -149,71 +152,57 @@ export const VideoGallery: React.FC<VideoGalleryProps> = ({ currentUser }) => {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6 mb-8">
-          {videos.map(video => (
-            <div
-              key={video.id}
-              className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden hover:shadow-md transition-shadow cursor-pointer group"
-              onClick={() => handlePlayVideo(video)}
-            >
-              <div className="aspect-video bg-slate-200 relative overflow-hidden">
-                {video.thumbnailUrl ? (
-                  <img
-                    src={video.thumbnailUrl}
-                    alt={video.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    onError={(e) => handleImageError(video.id, e)}
-                  />
-                ) : (
-                  <div className="w-full h-full bg-slate-200 flex items-center justify-center">
-                    <Play size={32} className="text-slate-400" />
+              {videos.map(video => (
+                <div
+                  key={video.id}
+                  className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden hover:shadow-md transition-shadow cursor-pointer group"
+                  onClick={() => handlePlayVideo(video)}
+                >
+                  <div className="aspect-video bg-slate-200 relative overflow-hidden">
+                    {video.thumbnailUrl ? (
+                      <img
+                        src={video.thumbnailUrl}
+                        alt={video.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        onError={(e) => handleImageError(video.id, e)}
+                      />
+                    ) : (
+                      <div className="w-full h-full bg-slate-200 flex items-center justify-center">
+                        <Play size={32} className="text-slate-400" />
+                      </div>
+                    )}
+                    <div className="absolute inset-0 bg-black/20 group-hover:bg-black/40 transition-colors flex items-center justify-center">
+                      <Play size={48} className="text-white opacity-0 group-hover:opacity-100 transition-opacity" fill="currentColor" />
+                    </div>
                   </div>
-                )}
-                {/* 404 Overlay */}
-                {notFoundVideos[video.id] && (
-                  <div className="absolute inset-0 bg-black/70 flex items-center justify-center z-10">
-                    <span className="text-white text-lg font-bold">404 NOT FOUND</span>
+                  <div className="p-4">
+                    <h3 className="font-semibold text-slate-900 mb-1 line-clamp-2">{video.title}</h3>
+                    {/* Removed Restricted/Public yellow box for more space */}
                   </div>
-                )}
-                <div className="absolute inset-0 bg-black/20 group-hover:bg-black/40 transition-colors flex items-center justify-center">
-                  <Play size={48} className="text-white opacity-0 group-hover:opacity-100 transition-opacity" fill="currentColor" />
                 </div>
-              </div>
-              <div className="p-4">
-                <h3 className="font-semibold text-slate-900 mb-1 line-clamp-2">{video.title}</h3>
-                {/* Removed Restricted/Public yellow box for more space */}
-              </div>
+              ))}
             </div>
-          ))}
-        </div>
 
             {/* Pagination */}
             {totalPages > 1 && (
-              <div className="flex flex-wrap justify-center items-center gap-2 mt-4">
+              <div className="flex justify-center items-center gap-4">
                 <button
                   onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
                   disabled={currentPage === 1}
-                  className="flex items-center gap-2 px-3 py-2 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <ChevronLeft size={16} />
-                  Prev
+                  Previous
                 </button>
 
-                {/* Page number buttons */}
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map(pageNum => (
-                  <button
-                    key={pageNum}
-                    onClick={() => setCurrentPage(pageNum)}
-                    className={`px-3 py-2 rounded-lg border border-slate-300 ${currentPage === pageNum ? 'bg-indigo-600 text-white font-bold' : 'bg-white text-slate-700 hover:bg-slate-100'}`}
-                    disabled={currentPage === pageNum}
-                  >
-                    {pageNum}
-                  </button>
-                ))}
+                <span className="text-slate-600">
+                  Page {currentPage} of {totalPages}
+                </span>
 
                 <button
                   onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
                   disabled={currentPage === totalPages}
-                  className="flex items-center gap-2 px-3 py-2 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Next
                   <ChevronRight size={16} />
@@ -254,5 +243,4 @@ export const VideoGallery: React.FC<VideoGalleryProps> = ({ currentUser }) => {
       )}
     </div>
   );
-
 };

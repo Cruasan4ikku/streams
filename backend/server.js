@@ -7,36 +7,9 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 
-const admin = require('firebase-admin');
-var serviceAccount = require("./key/serviceAccountKey.json");
 const PORT = process.env.PORT || 3000;
-const Stripe = require('stripe');
-admin.initializeApp({
-  credential: admin.credential.cert(serviceAccount)
-});
+
 const app = express();
-app.post(
-  '/stripe/webhook',
-  express.raw({ type: 'application/json' }),
-  (req, res) => {
-    let event;
-
-    try {
-      event = stripe.webhooks.constructEvent(
-        req.body,
-        req.headers['stripe-signature'],
-        process.env.STRIPE_WEBHOOK_SECRET
-      );
-    } catch (err) {
-      console.error('❌ Webhook signature error:', err.message);
-      return res.status(400).send('Webhook Error');
-    }
-
-    handleStripeEvent(event);
-
-    res.status(200).json({ received: true });
-  }
-);
 app.use(express.json());
 
 const JWK_B64 = process.env.JWK_B64 || "";
@@ -81,9 +54,6 @@ async function signVideoJWT(videoId, expiresInSec = 3600) {
   return `${unsigned}.${base64UrlFromBytes(new Uint8Array(sig))}`;
 }
 
-const fs = require("fs");
-const { pipeline } = require("stream/promises");
-
 let fetch;
 try {
   fetch = require('node-fetch');
@@ -96,230 +66,11 @@ try {
   }
 }
 
-async function main() {
-
-  const CF_API_TOKEN = process.env.CF_API_TOKEN;
-  const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID;
-  let VIDEO_UID = process.env.VIDEO_UID || "";
-  console.log('Raw VIDEO_UID:', JSON.stringify(VIDEO_UID));
-  VIDEO_UID = VIDEO_UID.trim().replace(/^['"`]+|['"`;]+$/g, '');
-  console.log('Sanitized VIDEO_UID:', JSON.stringify(VIDEO_UID));
-
-  if (!CF_API_TOKEN || !CF_ACCOUNT_ID) {
-    throw new Error("Missing CF_API_TOKEN or CF_ACCOUNT_ID");
-  }
-  if (!VIDEO_UID) {
-    throw new Error("Missing VIDEO_UID. Set it in your environment variables or code.");
-  }
-
-  const headers = {
-    Authorization: `Bearer ${CF_API_TOKEN}`,
-  };
-
-  console.log("Account ID:", CF_ACCOUNT_ID);
-
-  const verifyRes = await fetch(
-    "https://api.cloudflare.com/client/v4/user/tokens/verify",
-    { headers }
-  );
-  console.log(await verifyRes.json());
-
-  // Check VIDEO_UID format (should be 32 hex chars)
-  if (!/^[a-f0-9]{32}$/.test(VIDEO_UID)) {
-    throw new Error(`VIDEO_UID appears invalid: "${VIDEO_UID}"`);
-  }
-
-  // Fetch the signed token for the video
-  const tokenRes = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${VIDEO_UID}/token`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${CF_API_TOKEN}`,
-      },
-    }
-  );
-  const tokenJson = await tokenRes.json();
-  if (!tokenJson.success) {
-    console.error('Cloudflare API error:', tokenJson.errors);
-    if (tokenJson.errors && Array.isArray(tokenJson.errors)) {
-      for (const err of tokenJson.errors) {
-        if (err.code === 10003) {
-          console.error('Cloudflare 10003: Not Found. Check that VIDEO_UID and CF_ACCOUNT_ID are correct and the video exists in your account.');
-        }
-      }
-    }
-    throw new Error('Failed to get signed token');
-  }
-  const token = tokenJson.result?.token;
-  if (!token) {
-    console.error('Unexpected token response:', tokenJson);
-    throw new Error("No token returned");
-  }
-
-
-  // Use the correct customer domain for your account
-  const customerDomain = "customer-ponh772jlaezhbud.cloudflarestream.com";
-  const thumbnailUrl = `https://${customerDomain}/${token}/thumbnails/thumbnail.jpg`;
-  const res = await fetch(thumbnailUrl);
-
-  await pipeline(res.body, fs.createWriteStream("thumbnail.jpg"));
-  console.log("Thumbnail saved");
-
-  const videoUrl = `https://${customerDomain}/${token}/manifest/video.mp4`;
-  const videoRes = await fetch(videoUrl);
-
-  if (!videoRes.ok) {
-    throw new Error(`Failed to download video: ${videoRes.status}`);
-  }
-
-  await pipeline(videoRes.body, fs.createWriteStream("video.mp4"));
-  console.log("Video saved to video.mp4");
-}
-
-// main().catch(console.error);
-
-/**
- * Generate a Cloudflare Stream playback URL with JWT token
- * @param {string} videoId - The Cloudflare Stream video UID
- * @returns {Promise<string>} - The playback URL with JWT token
- */
-async function getSignedStreamUrl(videoId) {
-  if (!CF_API_TOKEN || !CF_ACCOUNT_ID) throw new Error('Missing CF_API_TOKEN or CF_ACCOUNT_ID');
-  const apiUrl = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${videoId}/token`;
-  const res = await fetch(apiUrl, {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${CF_API_TOKEN}`,
-      'Content-Type': 'application/json',
-    },
-  });
-  const data = await res.json();
-  if (!data.success) throw new Error('Failed to get signed token: ' + JSON.stringify(data.errors));
-  const token = data.result.token;
-  return {
-    videoUrl: `https://customer-ponh772jlaezhbud.cloudflarestream.com/${token}/manifest/video.m3u8`,
-    thumbnailUrl: `https://customer-ponh772jlaezhbud.cloudflarestream.com/${token}/thumbnails/thumbnail.jpg`,
-  };
-}
-
-const VIDEO_UID = "494835a5c8dc2c13f5a82e27ce198d7c";
-
-// Cloudflare Stream signed playback URL (HLS)
-
-async function printSignedHLSUrl() {
-
-  const CF_API_TOKEN = process.env.CF_API_TOKEN;
-  const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID;
-  let VIDEO_UID = process.env.VIDEO_UID || "494835a5c8dc2c13f5a82e27ce198d7c";
-
-  VIDEO_UID = VIDEO_UID.trim().replace(/^['"`]+|['"`;]+$/g, '');
-
-  if (!CF_API_TOKEN || !CF_ACCOUNT_ID || !VIDEO_UID) {
-    throw new Error("Missing CF_API_TOKEN, CF_ACCOUNT_ID, or VIDEO_UID");
-  }
-
-  const tokenRes = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${VIDEO_UID}/token`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${CF_API_TOKEN}`,
-      },
-    }
-  );
-
-  const tokenJson = await tokenRes.json();
-
-  if (!tokenJson.success) {
-    throw new Error(
-      'Failed to get signed token: ' + JSON.stringify(tokenJson.errors)
-    );
-  }
-
-  const streamToken = tokenJson.result?.token;
-
-  if (!streamToken) {
-    throw new Error('No token returned');
-  }
-
-  const playbackUrl =
-    `https://${CF_STREAM_DOMAIN}/${streamToken}/manifest/video.m3u8`;
-
-  console.log('Signed HLS URL:', playbackUrl);
-}
-
-printSignedHLSUrl().catch(console.error);
-
-const EXPIRES_IN_S = parseInt(process.env.EXPIRES_IN_S || '3600', 10);
-const ALLOW_COUNTRIES = (process.env.ALLOW_COUNTRIES || 'GB')
-  .split(',')
-  .map(s => s.trim())
-  .filter(Boolean);
-
-function base64UrlFromBytes(bytes) {
-  return Buffer.from(bytes)
-    .toString('base64')
-    .replace(/=/g, '')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_');
-}
-
-function base64UrlFromString(str) {
-  return base64UrlFromBytes(Buffer.from(str, 'utf8'));
-}
-
-function decodeB64ToUtf8(b64) {
-  // standard base64 -> utf8 (Cloudflare returns standard base64 here)
-  return Buffer.from(b64, 'base64').toString('utf8');
-}
-
-async function streamSignedToken() {
-  if (!JWK_B64 || !KEY_ID || !VIDEO_UID) {
-    console.error('Missing env vars. Set: JWK_B64, KEY_ID, VIDEO_UID');
-    process.exit(1);
-  }
-
-  const expiresIn = Math.floor(Date.now() / 1000) + 3600;
-
-  const header = { alg: 'RS256', kid: KEY_ID };
-  const payload = {
-    sub: VIDEO_UID,
-    kid: KEY_ID,
-    nbf: expiresIn - 7200, // Example: 2 hours before expiry
-    exp: expiresIn,
-  };
-  const unsigned = `${base64UrlFromString(JSON.stringify(header))}.${base64UrlFromString(JSON.stringify(payload))}`;
-
-  const jwkJson = decodeB64ToUtf8(JWK_B64);
-  const jwk = JSON.parse(jwkJson);
-
-  const key = await webcrypto.subtle.importKey(
-    'jwk',
-    jwk,
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-
-  const sig = await webcrypto.subtle.sign(
-    { name: 'RSASSA-PKCS1-v1_5' },
-    key,
-    new TextEncoder().encode(unsigned)
-  );
-
-  return `${unsigned}.${base64UrlFromBytes(new Uint8Array(sig))}`;
-}
-
 /**
  * Get Cloudflare Stream playback links for a given video UID (REST API)
  * @param {string} uid - The Cloudflare Stream video UID
  * @returns {Promise<object>} The playback links object
  */
-
-console.log('Loaded KEY_ID:', process.env.KEY_ID);
-
-console.log('Loaded JWK_B64:', process.env.JWK_B64);
 
 async function getStreamLink(uid) {
   if (!uid) throw new Error('Missing video uid');
@@ -414,8 +165,8 @@ pool.getConnection()
     console.error("Ensure MySQL is running and .env is configured correctly.");
   });
 
-const createVideoUploadapp = require('./videoUpload');
-app.use('/api', createVideoUploadapp(pool));
+const createVideoUploadRouter = require('./videoUpload');
+app.use('/api', createVideoUploadRouter(pool));
 
 app.use(cors({ origin: '*' }));
 
@@ -850,108 +601,65 @@ app.get('/', (req, res) => {
 app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', timestamp: new Date() });
 });
+
 app.post('/api/auth/login', async (req, res) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Missing or invalid Authorization header' });
-  }
-
-  const idToken = authHeader.split(' ')[1];
-
+  const { email, password, isSocial, name, provider } = req.body;
+  
   try {
-    // 1️⃣ Розпізнаємо Firebase користувача
-    const decodedToken = await admin.auth().verifyIdToken(idToken);
-    const { uid, email, name, picture } = decodedToken;
-
-    // 2️⃣ Шукаємо користувача у базі
-    const [rows] = await pool.query('SELECT * FROM users WHERE firebase_uid = ?', [uid]);
-
-    let user;
+    const [rows] = await pool.query('SELECT * FROM users WHERE email = ?', [email]);
+    
     if (rows.length > 0) {
-      // Користувач існує
-      user = rows[0];
+      const user = rows[0];
+      if (user.status === 'BLOCKED') return res.status(403).json({ error: 'Account blocked' });
+      
+      // For non-social login, verify password
+      if (!isSocial) {
+        if (!password) {
+          return res.status(400).json({ error: 'Password is required' });
+        }
+        if (!user.password) {
+          return res.status(400).json({ error: 'This account was created with social login. Please use social login or reset your password.' });
+        }
+        const isValidPassword = await bcrypt.compare(password, user.password);
+        if (!isValidPassword) {
+          return res.status(401).json({ error: 'Invalid password' });
+        }
+      }
 
-      // Оновлюємо час останньої активності
-      await pool.query('UPDATE users SET last_active = NOW() WHERE id = ?', [user.id]);
-    } else {
-      // Новий користувач → створюємо
-      const id = crypto.randomUUID();
-      user = {
-        id,
-        email,
-        name: name || email.split('@')[0],
-        role: 'USER',
-        status: 'ACTIVE',
-        plan: 'FREE',
-        provider: 'GOOGLE',
-        usage_minutes: 0,
-        firebase_uid: uid,
-      };
-
-      await pool.query(
-        'INSERT INTO users (id, email, name, role, status, plan, provider, usage_minutes, firebase_uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [id, user.email, user.name, user.role, user.status, user.plan, user.provider, 0, uid]
+      await pool.query('UPDATE users SET last_active_time = NOW() WHERE id = ?', [user.id]);
+      user.usageMinutes = parseFloat(user.usage_minutes || 0);
+      user.websiteUrl = user.website_url;
+      user.billingCycleStart = user.created_at_time; 
+      
+      // Generate JWT token
+      const token = jwt.sign(
+        { userId: user.id, email: user.email, role: user.role },
+        process.env.JWT_SECRET || 'your-secret-key',
+        { expiresIn: '24h' }
       );
+      
+      return res.json({ ...user, token });
+    } else {
+      if (isSocial) {
+        const id = crypto.randomUUID();
+        const newUser = { id, email, name, role: 'USER', status: 'ACTIVE', plan: 'FREE', provider: provider || 'GOOGLE', usage_minutes: 0 };
+        await pool.query('INSERT INTO users (id, email, name, role, status, plan, provider, usage_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [id, email, name, 'USER', 'ACTIVE', 'FREE', provider, 0]);
+        
+        // Generate JWT token for new user
+        const token = jwt.sign(
+          { userId: id, email, role: 'USER' },
+          process.env.JWT_SECRET || 'your-secret-key',
+          { expiresIn: '24h' }
+        );
+        
+        return res.json({ ...newUser, usageMinutes: 0, websiteUrl: '', billingCycleStart: new Date().toISOString(), token });
+      } else {
+        return res.status(404).json({ error: 'User not found' });
+      }
     }
-
-    // 3️⃣ Генеруємо власний JWT бекенду
-    const token = jwt.sign(
-      { userId: user.id, email: user.email, role: user.role },
-      process.env.JWT_SECRET || 'your-secret-key',
-      { expiresIn: '24h' }
-    );
-
-    // 4️⃣ Відповідаємо фронтенду
-    res.json({
-      ...user,
-      usageMinutes: parseFloat(user.usage_minutes || 0),
-      websiteUrl: user.website_url || '',
-      billingCycleStart: user.created_at ? user.created_at.toISOString() : new Date().toISOString(),
-      token
-    });
   } catch (err) {
-    console.error('Firebase login error:', err);
-    res.status(401).json({ error: 'Backend auth failed' });
+    res.status(500).json({ error: err.message });
   }
-});
-app.post('/api/auth/google', async (req, res) => {
-  const { name, email, firebaseUid } = req.body;
-
-  if (!email || !firebaseUid) {
-    return res.status(400).json({ error: 'Invalid Google auth data' });
-  }
-
-  // 1. шукаємо користувача
-  const [rows] = await pool.query(
-    'SELECT * FROM users WHERE firebase_uid = ? OR email = ?',
-    [firebaseUid, email]
-  );
-
-  let user;
-
-  if (rows.length) {
-    user = rows[0];
-  } else {
-    // 2. створюємо
-    const id = crypto.randomUUID();
-    await pool.query(
-      `INSERT INTO users
-       (id, email, name, role, status, plan, provider, firebase_uid)
-       VALUES (?, ?, ?, 'USER', 'ACTIVE', 'FREE', 'GOOGLE', ?)`,
-      [id, email, name, firebaseUid]
-    );
-
-    user = { id, email, name, role: 'USER' };
-  }
-
-  // 3. JWT
-  const token = jwt.sign(
-    { userId: user.id, email: user.email, role: user.role },
-    process.env.JWT_SECRET,
-    { expiresIn: '24h' }
-  );
-  console.log('Google auth successful for user:', token);
-  res.json({ ...user, token });
 });
 
 app.post('/api/auth/logout', (req, res) => {
@@ -959,49 +667,43 @@ app.post('/api/auth/logout', (req, res) => {
 });
 
 app.post('/api/auth/register', async (req, res) => {
-    try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader) {
-      return res.status(401).json({ error: 'No token provided' });
-    }
-
-    const idToken = authHeader.replace('Bearer ', '');
-    const decodedToken = await admin.auth().verifyIdToken(idToken);
-
-    let email = decodedToken.email;
-    let name = decodedToken.name || email.split('@')[0];
-    let firebaseUid = decodedToken.uid;
-    let password = NULL;
-
-    if (!email) {
-      return res.status(400).json({ error: 'Firebase token has no email' });
-    }
-
-    const [existing] = await pool.query(
-      'SELECT id FROM users WHERE email = ? OR firebase_uid = ?',
-      [email, firebaseUid]
-    );
+  const { name, email, password, role = 'USER' } = req.body;
+  
+  // Validation
+  if (!name || !email || !password) {
+    return res.status(400).json({ error: 'Name, email, and password are required' });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters long' });
+  }
+  
+  try {
+    // Check if user already exists
+    const [existing] = await pool.query('SELECT id FROM users WHERE email = ?', [email]);
     if (existing.length > 0) {
-      return res.status(400).json({ error: 'User already exists' });
+      return res.status(400).json({ error: 'User already exists with this email' });
     }
-
+    
+    // Hash the password
     const hashedPassword = await bcrypt.hash(password, 10);
+    
+    // Create new user
     const id = crypto.randomUUID();
-
     await pool.query(
-      'INSERT INTO users (id, email, name, password, role, status, plan, provider, firebase_uid, usage_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [id, email, name, hashedPassword, 'USER', 'ACTIVE', 'FREE', 'GOOGLE', firebaseUid, 0]
+      'INSERT INTO users (id, email, name, password, role, status, plan, provider, usage_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', 
+      [id, email, name, hashedPassword, role, 'ACTIVE', 'FREE', 'EMAIL', 0]
     );
-
+    
+    // Generate JWT token
     const token = jwt.sign(
-      { userId: id, email, role: 'USER' },
+      { userId: id, email, role },
       process.env.JWT_SECRET || 'your-secret-key',
       { expiresIn: '24h' }
     );
-
-    res.json({ id, email, name, role: 'USER', token });
+    
+    const user = { id, email, name, role, status: 'ACTIVE', plan: 'FREE', provider: 'EMAIL', usageMinutes: 0, websiteUrl: '', billingCycleStart: new Date().toISOString() };
+    res.json({ ...user, token });
   } catch (err) {
-    console.error(err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -1604,308 +1306,3 @@ app.get('/api/cloudflare/signed-token/:videoUid', async (req, res) => {
     res.status(500).json({ error: 'Failed to generate signed token' });
   }
 });
-
-function generatePlayerHtml(uid) {
-    return `
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8" />
-    <title>Video Player</title>
-    <style>
-        html, body {
-            margin: 0;
-            padding: 0;
-            background: #000;
-            height: 100%;
-        }
-        iframe {
-            width: 100%;
-            height: 100%;
-            border: none;
-        }
-    </style>
-</head>
-<body>
-    <iframe
-        src="https://iframe.videodelivery.net/${uid}"
-        allow="accelerometer; gyroscope; autoplay; encrypted-media; picture-in-picture;"
-        allowfullscreen>
-    </iframe>
-</body>
-</html>
-`;
-}
-
-// STRIPE
-
-function auth(req, res, next) {
-  const authHeader = req.headers['authorization'];
-  if (!authHeader) return res.status(401).json({ message: 'Unauthorized' });
-
-  const token = authHeader.split(' ')[1]; // Bearer <token>
-  if (!token) return res.status(401).json({ message: 'Unauthorized' });
-
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'your-secret-key');
-    req.user = decoded; 
-    next();
-  } catch (err) {
-    return res.status(401).json({ message: 'Unauthorized', error: err.message });
-  }
-}
-
-function requireRole(role) {
-  return (req, res, next) => {
-    if (!req.user) {
-      return res.status(401).json({ message: 'Unauthorized' });
-    }
-    if (req.user.role !== role) {
-      return res.status(403).json({ message: 'Forbidden' });
-    }
-    next();
-  };
-}
-
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
-
-// CREATE OR GET STRIPE CUSTOMER
-async function getOrCreateCustomer(user) {
-  if (user.stripe_customer_id) return user.stripe_customer_id;
-
-  const customer = await stripe.customers.create({
-    email: user.email,
-    name: user.name,
-  });
-
-  await pool.query(
-    'UPDATE users SET stripe_customer_id = ? WHERE id = ?',
-    [customer.id, user.id]
-  );
-
-  return customer.id;
-}
-
-// CREATE CHECKOUT SESSION
-
-async function createSubscription(user, priceId) {
-  const customerId = await getOrCreateCustomer(user);
-
-  const session = await stripe.checkout.sessions.create({
-    mode: 'subscription',
-    customer: customerId,
-    line_items: [
-      {
-        price: priceId,
-        quantity: 1,
-      },
-    ],
-    success_url: `${process.env.FRONTEND_URL}/success`,
-    cancel_url: `${process.env.FRONTEND_URL}/cancel`,
-  });
-
-  return session.url;
-}
-
-
-async function handleStripeEvent(event) {
-  if (event.type === 'customer.subscription.created' ||
-      event.type === 'customer.subscription.updated') {
-
-    const sub = event.data.object;
-
-    const user = await pool.query(
-      'SELECT id FROM users WHERE stripe_customer_id = ?',
-      [sub.customer]
-    );
-
-    if (!user.length) return;
-
-    await pool.query(`
-      INSERT INTO subscriptions (
-        user_id,
-        stripe_subscription_id,
-        stripe_price_id,
-        status,
-        current_period_start,
-        current_period_end,
-        cancel_at_period_end
-      )
-      VALUES (?, ?, ?, ?, FROM_UNIXTIME(?), FROM_UNIXTIME(?), ?)
-      ON DUPLICATE KEY UPDATE
-        status = VALUES(status),
-        current_period_start = VALUES(current_period_start),
-        current_period_end = VALUES(current_period_end),
-        cancel_at_period_end = VALUES(cancel_at_period_end)
-    `, [
-      user[0].id,
-      sub.id,
-      sub.items.data[0].price.id,
-      sub.status,
-      sub.current_period_start,
-      sub.current_period_end,
-      sub.cancel_at_period_end
-    ]);
-  }
-}
-
-async function cancelSubscription(stripeSubscriptionId) {
-  await stripe.subscriptions.update(stripeSubscriptionId, {
-    cancel_at_period_end: true,
-  });
-}
-
-// CREATE SUBSCRIPTION ENDPOINT
-
-app.get(
-  '/api/subscriptions/prices',
-  auth,
-  requireRole('ADMIN'),
-  async (req, res) => {
-    const prices = await stripe.prices.list({
-  limit: 10
-});
-    res.json(prices.data);
-  })
-
-app.post(
-  '/api/user/subscriptions',
-  auth,
-  async (req, res) => {
-    const { priceId } = req.body;
-
-    const user = await pool.query(
-      'SELECT * FROM users WHERE id = ?',
-      [req.user.id]
-    );
-
-    const checkoutUrl = await createSubscription(user[0], priceId);
-
-    res.json({ url: checkoutUrl });
-  }
-);
-
-// CANCEL SUBSCRIPTION ENDPOINT
-app.post(
-  '/api/user/subscriptions/cancel',
-  auth,
-  async (req, res) => {
-    const sub = await pool.query(
-      'SELECT * FROM subscriptions WHERE id = ? AND user_id = ?',
-      [req.params.id, req.user.id]
-    );
-
-    if (!sub.length) {
-      return res.status(404).json({ message: 'Subscription not found' });
-    }
-
-    await cancelSubscription(sub[0].stripe_subscription_id);
-
-    res.json({
-      message: 'Subscription will be canceled at period end'
-    });
-  }
-);
-
-// USER HISTORY
-
-app.get(
-  '/api/user/subscriptions',
-  auth,
-  async (req, res) => {
-    const subs = await pool.query(
-      `SELECT *
-       FROM subscriptions
-       WHERE user_id = ?
-       ORDER BY created_at DESC`,
-      [req.user.id]
-    );
-
-    res.json(subs);
-  }
-);
-
-
-// ADMIN - CREATE SUBSCRIPTION
-
-app.post(
-  '/api/admin/users/:userId/subscriptions',
-  auth,
-  requireRole('ADMIN'),
-  async (req, res) => {
-    const { priceId } = req.body;
-
-    const user = await pool.query(
-      'SELECT * FROM users WHERE id = ?',
-      [req.params.userId]
-    );
-
-    if (!user.length) {
-      return res.status(404).json({ message: 'User not found' });
-    }
-
-    const url = await createSubscription(user[0], priceId);
-
-    res.json({ url });
-  }
-);
-
-// ADMIN - CANCEL SUBSCRIPTION
-
-app.post(
-  '/api/admin/subscriptions/:id/cancel',
-  auth,
-  requireRole('ADMIN'),
-  async (req, res) => {
-    const sub = await pool.query(
-      'SELECT * FROM subscriptions WHERE id = ?',
-      [req.params.id]
-    );
-
-    if (!sub.length) {
-      return res.status(404).json({ message: 'Subscription not found' });
-    }
-
-    await cancelSubscription(sub[0].stripe_subscription_id);
-
-    res.json({ message: 'Subscription canceled at period end' });
-  }
-);
-
-
-// ADMIN - VIEW ALL SUBSCRIPTIONS
-
-app.get(
-  '/api/admin/subscriptions',
-  auth,
-  requireRole('ADMIN'),
-  async (req, res) => {
-    const subs = await pool.query(`
-      SELECT u.email, s.*
-      FROM subscriptions s
-      JOIN users u ON u.id = s.user_id
-      ORDER BY s.created_at DESC
-    `);
-
-    res.json(subs);
-  }
-);
-
-// ADMIN - VIEW ALL SUBSCRIPTIONS BY USER
-
-app.get(
-  '/api/admin/users/:userId/subscriptions',
-  auth,
-  requireRole('ADMIN'),
-  async (req, res) => {
-    const subs = await pool.query(
-      `SELECT *
-       FROM subscriptions
-       WHERE user_id = ?
-       ORDER BY created_at DESC`,
-      [req.params.userId]
-    );
-
-    res.json(subs);
-  }
-);

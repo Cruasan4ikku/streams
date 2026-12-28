@@ -1,22 +1,34 @@
 // Script to enable requireSignedURLs for all Cloudflare Stream videos in your account
 // Usage: node enableRequireSignedURLs.js
 
-const fetch = require('node-fetch');
+let fetch;
+try {
+  fetch = require('node-fetch');
+  if (fetch.default) fetch = fetch.default;
+} catch (e) {
+  if (typeof globalThis.fetch === 'function') {
+    fetch = globalThis.fetch;
+  } else {
+    throw new Error('node-fetch is not installed. Please run: npm install node-fetch');
+  }
+}
 require('dotenv').config();
 
-const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID;
-const CF_API_TOKEN = process.env.CF_API_TOKEN;
+async function main() {
+  const CF_API_TOKEN = process.env.CF_API_TOKEN;
+  const CF_ACCOUNT_ID = process.env.CF_ACCOUNT_ID;
 
-if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
-  console.error('Missing CF_ACCOUNT_ID or CF_API_TOKEN in .env');
-  process.exit(1);
+  if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
+    console.error("Missing CF_ACCOUNT_ID or CF_API_TOKEN in .env");
+    process.exit(1);
+  }
 }
 
 async function getAllVideos() {
   let videos = [];
   let page = 1;
-  let hasMore = true;
-  while (hasMore) {
+  let totalPages = 1;
+  do {
     const url = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream?per_page=100&page=${page}`;
     const res = await fetch(url, {
       headers: {
@@ -27,9 +39,9 @@ async function getAllVideos() {
     const data = await res.json();
     if (!data.success) throw new Error(JSON.stringify(data.errors));
     videos = videos.concat(data.result);
-    hasMore = data.result_info && data.result_info.total_count > videos.length;
+    totalPages = data.result_info.total_pages;
     page++;
-  }
+  } while (page <= totalPages);
   return videos;
 }
 
@@ -42,19 +54,23 @@ async function enableRequireSignedURLsForAll() {
       continue;
     }
     const url = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/stream/${video.uid}`;
-    const res = await fetch(url, {
-      method: 'PATCH',
-      headers: {
-        'Authorization': `Bearer ${CF_API_TOKEN}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ requireSignedURLs: true }),
-    });
-    const data = await res.json();
-    if (data.success) {
-      console.log(`Enabled requireSignedURLs for ${video.uid}`);
-    } else {
-      console.error(`Failed for ${video.uid}:`, data.errors);
+    try {
+      const res = await fetch(url, {
+        method: 'PATCH',
+        headers: {
+          'Authorization': `Bearer ${CF_API_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ requireSignedURLs: true }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        console.log(`Enabled requireSignedURLs for ${video.uid}`);
+      } else {
+        console.error(`Failed for ${video.uid}:`, JSON.stringify(data.errors));
+      }
+    } catch (err) {
+      console.error(`Exception for ${video.uid}:`, err);
     }
   }
 }

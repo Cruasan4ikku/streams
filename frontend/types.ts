@@ -75,8 +75,6 @@ export interface TrackingEvent {
   server_timestamp: string;
 }
 
-// ------------------------------------------
-
 export const PLAN_LIMITS = {
   [SubscriptionPlan.FREE]: 20,
   [SubscriptionPlan.BASIC]: 1000,

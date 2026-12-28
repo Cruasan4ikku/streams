@@ -36,7 +36,7 @@ const App: React.FC = () => {
             <div className="flex items-center">
               <div className="flex-shrink-0 flex items-center gap-2">
                 <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center text-white font-bold">S</div>
-                <span className="font-bold text-xl text-slate-900">StreamStats Hub</span>
+                <span className="font-bold text-xl text-slate-900">Stream Demo</span>
               </div>
               <div className="hidden sm:ml-6 sm:flex sm:space-x-8">
                  <span className="border-indigo-500 text-slate-900 inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium">

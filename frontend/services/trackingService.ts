@@ -30,7 +30,7 @@ export const TrackingService = {
   getIntegrationCode(tokenId: string) {
     const API_ENDPOINT = "https://contractedly-fibered-aden.ngrok-free.dev/api/track"; // Change this to your public backend URL if deploying frontend externally, e.g., "https://your-ngrok-url.ngrok.io/api/track"
 
-    return `<!-- StreamStats Hub Tracking Code -->
+    return `<!-- Stream Demo Tracking Code -->
 <script>
 (function() {
   // Configuration
@@ -41,7 +41,7 @@ export const TrackingService = {
   const video = document.querySelector('video') || document.querySelector('stream') || document.querySelector('.video-player video') || document.querySelector('#video') || document.querySelector('[data-video]');
   
   if (!video) { 
-    console.warn("StreamStats: No video player found. Supported selectors: 'video', 'stream', '.video-player video', '#video', '[data-video]'. Update the code if your player uses a different selector.");
+    console.warn("Stream Demo: No video player found. Supported selectors: 'video', 'stream', '.video-player video', '#video', '[data-video]'. Update the code if your player uses a different selector.");
     return; 
   }
 
@@ -49,7 +49,7 @@ export const TrackingService = {
 
   // Helper to send data
   function sendEvent(eventName, currentTime) {
-    console.log('StreamStats: Sending event', eventName, 'at', currentTime);
+    console.log('Stream Demo: Sending event', eventName, 'at', currentTime);
     const data = JSON.stringify({
       token_id: TOKEN_ID,
       event: eventName,
@@ -85,7 +85,7 @@ export const TrackingService = {
     }
   });
 
-  console.log("StreamStats: Tracking Initialized for Token " + TOKEN_ID);
+  console.log("Stream Demo: Tracking Initialized for Token " + TOKEN_ID);
 })();
 </script>`;
   }

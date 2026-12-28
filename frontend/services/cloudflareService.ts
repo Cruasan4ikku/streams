@@ -1,4 +1,4 @@
-import { DailyStat } from "../../types";
+import { DailyStat } from "../types";
 
 // Environment variables
 const CF_ACCOUNT_ID = import.meta.env.REACT_APP_CF_ACCOUNT_ID;
